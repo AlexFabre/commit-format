@@ -17,6 +17,7 @@ from commit_format.commit_format import (
     contains_url,
     find_config_file,
     get_version,
+    highlight_findings,
     is_url,
     paint,
     parse_codespell_output,
@@ -669,3 +670,39 @@ class TestRunCodespell:
 
         monkeypatch.setattr("subprocess.run", fake_run)
         assert CommitFormat().run_codespell("fix: a\n\nteh") == [(3, "teh", "the")]
+
+
+class TestHighlightFindings:
+    @pytest.fixture(autouse=True)
+    def colors_on(self):
+        configure_colors("always")
+
+    def test_repeated_word_on_several_lines(self):
+        message = "fix: a\n\nanother verison here\nthe venv verison too"
+        findings = [(3, "verison", "version"), (4, "verison", "version")]
+        assert highlight_findings(message, findings) == (
+            f"fix: a\n\nanother {RED}verison{RESET} here\n"
+            f"the venv {RED}verison{RESET} too"
+        )
+
+    def test_repeated_word_on_one_line(self):
+        message = "teh cat and teh dog"
+        findings = [(1, "teh", "the"), (1, "teh", "the")]
+        assert highlight_findings(message, findings) == (
+            f"{RED}teh{RESET} cat and {RED}teh{RESET} dog"
+        )
+
+    def test_whole_words_only(self):
+        message = "teh tehran"
+        assert highlight_findings(message, [(1, "teh", "the")]) == (
+            f"{RED}teh{RESET} tehran"
+        )
+
+    def test_only_reported_lines(self):
+        message = "teh\nteh"
+        assert highlight_findings(message, [(2, "teh", "the")]) == (
+            f"teh\n{RED}teh{RESET}"
+        )
+
+    def test_line_out_of_range_is_ignored(self):
+        assert highlight_findings("fix: a", [(9, "teh", "the")]) == "fix: a"
