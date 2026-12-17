@@ -99,6 +99,20 @@ TEMPLATE_SCHEMA = {
         "last": str,
         "patterns": dict,
     },
+    "spelling": {
+        "config": str,
+        "builtin": str,
+        "dictionary": (str, list),
+        "ignore_words": (str, list),
+        "ignore_words_list": list,
+    },
+}
+
+# Keys whose value is a path (or a list of paths), relative to the template file.
+PATH_KEYS = {
+    ("spelling", "config"),
+    ("spelling", "dictionary"),
+    ("spelling", "ignore_words"),
 }
 
 # The scissors line written by 'git commit -v', after a comment character.
@@ -145,6 +159,7 @@ class CommitFormat:
     def __init__(self, verbosity=False):
         self.verbosity = verbosity
         self.commit_template = None
+        self.template_dir = "."
 
     def error(self, text: str):
         """Prints the given text in red."""
@@ -255,6 +270,29 @@ class CommitFormat:
     def get_commit_message(self, commit_sha: str) -> str:
         return self.git("show", "-s", "--format=%B", commit_sha).strip()
 
+    def codespell_args(self) -> list:
+        """Build codespell options from the [spelling] section of the template."""
+        rules = (self.commit_template or {}).get("spelling", {})
+        args = []
+        if "config" in rules:
+            args += ["--config", self.template_path(rules["config"])]
+        if "builtin" in rules:
+            args += ["--builtin", rules["builtin"]]
+        if "dictionary" in rules:
+            # A custom dictionary replaces the default one, unless "-" is given.
+            args += ["--dictionary", "-"]
+            for path in as_list(rules["dictionary"]):
+                args += ["--dictionary", self.template_path(path)]
+        for path in as_list(rules.get("ignore_words", [])):
+            args += ["--ignore-words", self.template_path(path)]
+        if rules.get("ignore_words_list"):
+            args += ["--ignore-words-list", ",".join(rules["ignore_words_list"])]
+        return args
+
+    def template_path(self, path: str) -> str:
+        """Resolve a path of the template, relative to the template file."""
+        return os.path.join(self.template_dir, path)
+
     def run_codespell(self, message: str) -> list:
         """
         Spell-check a message with codespell.
@@ -267,7 +305,10 @@ class CommitFormat:
             with open(path, "w", encoding="utf-8") as f:
                 f.write(message + "\n")
             result = subprocess.run(
-                ["codespell", path], capture_output=True, text=True, check=False
+                ["codespell", *self.codespell_args(), path],
+                capture_output=True,
+                text=True,
+                check=False,
             )
         # 0: no misspelling, 65: misspellings found. Anything else is an error.
         if result.returncode not in (0, 65):
@@ -443,8 +484,9 @@ class CommitFormat:
                 sys.exit(ExitCode.ERROR)
 
         self._warn_control_characters(self.commit_template)
+        self.template_dir = os.path.dirname(os.path.abspath(template_path))
 
-        problems = validate_template(self.commit_template)
+        problems = validate_template(self.commit_template, self.template_dir)
         if problems:
             for problem in problems:
                 self.error(f"Template {template_path}: {problem}")
@@ -682,8 +724,17 @@ class CommitFormat:
         return errors
 
 
-def validate_template(template: dict) -> list:
-    """Return a list of problems in a loaded template: unknown keys, bad values."""
+def as_list(value) -> list:
+    """Return the value as a list: a single string becomes a one-item list."""
+    return [value] if isinstance(value, str) else list(value)
+
+
+def validate_template(template: dict, base_dir: str = ".") -> list:
+    """
+    Return a list of problems in a loaded template: unknown keys, bad values.
+
+    Paths are checked relative to base_dir, the directory of the template file.
+    """
     problems = []
 
     def unknown(kind: str, shown: str, name: str, known) -> str:
@@ -710,17 +761,23 @@ def validate_template(template: dict) -> list:
                 continue
             expected = schema[key]
             if not isinstance(value, expected):
-                problems.append(
-                    f"'{name}' must be a {expected.__name__}, got {value!r}"
-                )
+                types = expected if isinstance(expected, tuple) else (expected,)
+                type_names = " or ".join(t.__name__ for t in types)
+                problems.append(f"'{name}' must be a {type_names}, got {value!r}")
                 continue
-            if expected is list and not all(isinstance(i, str) for i in value):
+            if isinstance(value, list) and not all(isinstance(i, str) for i in value):
                 problems.append(f"'{name}' must be a list of strings, got {value!r}")
             if (section, key) in REGEX_KEYS:
                 problems += check_regex(name, value)
             if (section, key) in REGEX_TABLES:
                 for token, pattern in value.items():
                     problems += check_regex(f"{name}.{token}", pattern)
+            if (section, key) in PATH_KEYS:
+                for path in as_list(value):
+                    if isinstance(path, str) and not os.path.isfile(
+                        os.path.join(base_dir, path)
+                    ):
+                        problems.append(f"'{name}': file not found: {path}")
     return problems
 
 
