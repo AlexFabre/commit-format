@@ -1,3 +1,4 @@
+#:schema ./schema/commit-format.schema.json
 version = 1
 
 # The subject starts with one of the project's prefixes.

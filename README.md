@@ -238,6 +238,23 @@ revert = true   # commits created by git revert
 
 Exempt commits are skipped, and reported as skipped with `-v`.
 
+#### Editor support
+
+A JSON Schema of the config format is published in
+[schema/commit-format.schema.json](schema/commit-format.schema.json). TOML
+editors that read schemas (Taplo, Even Better TOML for VS Code) then complete
+rule names and options and flag mistakes as you type. Point to it from the
+first line of the config file:
+
+```toml
+#:schema https://raw.githubusercontent.com/AlexFabre/commit-format/main/schema/commit-format.schema.json
+version = 1
+```
+
+The schema is generated from the definitions `commit-format` validates the
+config with, so the two agree. Options that a rule needs when enabled are not
+required by the schema, since they can come from an extended config.
+
 #### Presets and `extends`
 
 A config file can start from a built-in preset, or from another config file,

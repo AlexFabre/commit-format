@@ -1,0 +1,349 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://raw.githubusercontent.com/AlexFabre/commit-format/main/schema/commit-format.schema.json",
+  "title": "commit-format config",
+  "description": "Config file of commit-format, format version 1.",
+  "type": "object",
+  "required": [
+    "version"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "version": {
+      "description": "Format version of the config file.",
+      "const": 1
+    },
+    "extends": {
+      "description": "A built-in preset, or the path of a version 1 config file, relative to this one.",
+      "anyOf": [
+        {
+          "enum": [
+            "conventional",
+            "zephyr"
+          ]
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "general": {
+      "description": "Settings that are not rules.",
+      "type": "object",
+      "properties": {
+        "base": {
+          "type": "string",
+          "description": "Base branch. The -b option has priority over it."
+        }
+      },
+      "additionalProperties": false
+    },
+    "rules": {
+      "description": "One section per rule to enable or configure.",
+      "type": "object",
+      "properties": {
+        "subject-pattern": {
+          "title": "subject-pattern",
+          "description": "The subject (first line) matches a regex. Off by default. Needs pattern when enabled, here or in the extended config.",
+          "type": "object",
+          "properties": {
+            "severity": {
+              "description": "error fails the commit, warning only reports, off disables.",
+              "enum": [
+                "error",
+                "warning",
+                "off"
+              ],
+              "default": "error"
+            },
+            "pattern": {
+              "type": "string",
+              "format": "regex"
+            }
+          },
+          "additionalProperties": false
+        },
+        "subject-max-length": {
+          "title": "subject-max-length",
+          "description": "The subject (first line) is not longer than a limit. Off by default. Needs max when enabled, here or in the extended config.",
+          "type": "object",
+          "properties": {
+            "severity": {
+              "description": "error fails the commit, warning only reports, off disables.",
+              "enum": [
+                "error",
+                "warning",
+                "off"
+              ],
+              "default": "error"
+            },
+            "max": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          "additionalProperties": false
+        },
+        "blank-line-after-subject": {
+          "title": "blank-line-after-subject",
+          "description": "The line after the subject is empty. On by default.",
+          "type": "object",
+          "properties": {
+            "severity": {
+              "description": "error fails the commit, warning only reports, off disables.",
+              "enum": [
+                "error",
+                "warning",
+                "off"
+              ],
+              "default": "error"
+            }
+          },
+          "additionalProperties": false
+        },
+        "line-max-length": {
+          "title": "line-max-length",
+          "description": "No line is longer than a limit. On by default.",
+          "type": "object",
+          "properties": {
+            "severity": {
+              "description": "error fails the commit, warning only reports, off disables.",
+              "enum": [
+                "error",
+                "warning",
+                "off"
+              ],
+              "default": "error"
+            },
+            "max": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 72
+            }
+          },
+          "additionalProperties": false
+        },
+        "url-format": {
+          "title": "url-format",
+          "description": "A line too long because of a URL has the form '[index] url'. On by default.",
+          "type": "object",
+          "properties": {
+            "severity": {
+              "description": "error fails the commit, warning only reports, off disables.",
+              "enum": [
+                "error",
+                "warning",
+                "off"
+              ],
+              "default": "error"
+            }
+          },
+          "additionalProperties": false
+        },
+        "body-required": {
+          "title": "body-required",
+          "description": "The message has a body. Off by default.",
+          "type": "object",
+          "properties": {
+            "severity": {
+              "description": "error fails the commit, warning only reports, off disables.",
+              "enum": [
+                "error",
+                "warning",
+                "off"
+              ],
+              "default": "error"
+            }
+          },
+          "additionalProperties": false
+        },
+        "footer-pattern": {
+          "title": "footer-pattern",
+          "description": "The last line of the trailer block matches a regex. Off by default. Needs pattern when enabled, here or in the extended config.",
+          "type": "object",
+          "properties": {
+            "severity": {
+              "description": "error fails the commit, warning only reports, off disables.",
+              "enum": [
+                "error",
+                "warning",
+                "off"
+              ],
+              "default": "error"
+            },
+            "pattern": {
+              "type": "string",
+              "format": "regex"
+            }
+          },
+          "additionalProperties": false
+        },
+        "trailer-required": {
+          "title": "trailer-required",
+          "description": "These trailers are present. Off by default. Needs trailers when enabled, here or in the extended config.",
+          "type": "object",
+          "properties": {
+            "severity": {
+              "description": "error fails the commit, warning only reports, off disables.",
+              "enum": [
+                "error",
+                "warning",
+                "off"
+              ],
+              "default": "error"
+            },
+            "trailers": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        "trailer-forbidden": {
+          "title": "trailer-forbidden",
+          "description": "These trailers are absent. Off by default. Needs trailers when enabled, here or in the extended config.",
+          "type": "object",
+          "properties": {
+            "severity": {
+              "description": "error fails the commit, warning only reports, off disables.",
+              "enum": [
+                "error",
+                "warning",
+                "off"
+              ],
+              "default": "error"
+            },
+            "trailers": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        "trailer-last": {
+          "title": "trailer-last",
+          "description": "This trailer is present, and is the last one. Off by default. Needs trailer when enabled, here or in the extended config.",
+          "type": "object",
+          "properties": {
+            "severity": {
+              "description": "error fails the commit, warning only reports, off disables.",
+              "enum": [
+                "error",
+                "warning",
+                "off"
+              ],
+              "default": "error"
+            },
+            "trailer": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false
+        },
+        "trailer-pattern": {
+          "title": "trailer-pattern",
+          "description": "The value of a trailer matches a regex. Off by default. Needs patterns when enabled, here or in the extended config.",
+          "type": "object",
+          "properties": {
+            "severity": {
+              "description": "error fails the commit, warning only reports, off disables.",
+              "enum": [
+                "error",
+                "warning",
+                "off"
+              ],
+              "default": "error"
+            },
+            "patterns": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "string",
+                "format": "regex"
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        "spelling": {
+          "title": "spelling",
+          "description": "No spelling mistake, checked with codespell. On by default.",
+          "type": "object",
+          "properties": {
+            "severity": {
+              "description": "error fails the commit, warning only reports, off disables.",
+              "enum": [
+                "error",
+                "warning",
+                "off"
+              ],
+              "default": "error"
+            },
+            "config": {
+              "type": "string"
+            },
+            "builtin": {
+              "type": "string"
+            },
+            "dictionary": {
+              "oneOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              ]
+            },
+            "ignore_words": {
+              "oneOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              ]
+            },
+            "ignore_words_list": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "exempt": {
+      "description": "Kinds of commits that are not checked.",
+      "type": "object",
+      "properties": {
+        "merges": {
+          "description": "Skip merge commits.",
+          "type": "boolean"
+        },
+        "fixup": {
+          "description": "Skip fixup!, squash! and amend! commits.",
+          "type": "boolean"
+        },
+        "revert": {
+          "description": "Skip commits created by git revert.",
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}

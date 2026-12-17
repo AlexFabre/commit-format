@@ -20,6 +20,7 @@ dependencies = [
 [project.optional-dependencies]
 dev = [
   "pytest>=7.0.0",
+  "jsonschema",
 ]
 
 [project.urls]
@@ -34,3 +35,6 @@ testpaths = ["tests"]
 python_files = "test_*.py"
 python_functions = "test_*"
 python_classes = "Test*"
+
+[tool.setuptools]
+packages = ["commit_format"]
