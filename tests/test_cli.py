@@ -272,3 +272,54 @@ class TestFileMode:
         # git shows the output of hooks on stderr.
         assert "missing blank line after the subject" in rejected.stderr
         assert commit(GOOD).returncode == 0
+
+
+@pytest.mark.skipif(shutil.which("codespell") is None, reason="needs codespell")
+class TestSpellingOptions:
+    MESSAGE = "fix: a\n\nThe teh word is mendatory."
+
+    def test_default_dictionaries(self, git_repo):
+        git_repo.commit(self.MESSAGE)
+        result = git_repo.run()
+        assert "teh ==> the" in result.stdout
+        assert "mendatory" not in result.stdout.split("proposition:")[1]
+
+    def test_ignore_words_list(self, git_repo):
+        git_repo.write(
+            ".commit-format.toml", "[spelling]\nignore_words_list = ['teh']\n"
+        )
+        git_repo.commit(self.MESSAGE)
+        result = git_repo.run()
+        assert result.returncode == ExitCode.OK
+
+    def test_custom_dictionary_keeps_default_one(self, git_repo):
+        git_repo.write("words.txt", "mendatory->mandatory\n")
+        git_repo.write(".commit-format.toml", "[spelling]\ndictionary = 'words.txt'\n")
+        git_repo.commit(self.MESSAGE)
+        result = git_repo.run()
+        assert result.returncode == ExitCode.VIOLATIONS
+        assert "mendatory ==> mandatory" in result.stdout
+        assert "teh ==> the" in result.stdout
+
+    def test_codespell_config_in_another_directory(self, git_repo):
+        (git_repo.path / ".config").mkdir()
+        git_repo.write(".config/codespellrc", "[codespell]\nignore-words-list = teh\n")
+        git_repo.write(
+            ".config/commit-format.toml", "[spelling]\nconfig = 'codespellrc'\n"
+        )
+        git_repo.commit("fix: a\n\nThe teh word.")
+        result = git_repo.run("-t", ".config/commit-format.toml")
+        assert result.returncode == ExitCode.OK
+
+    def test_project_codespellrc_is_used(self, git_repo):
+        git_repo.write(".codespellrc", "[codespell]\nignore-words-list = teh\n")
+        git_repo.commit("fix: a\n\nThe teh word.")
+        result = git_repo.run()
+        assert result.returncode == ExitCode.OK
+
+    def test_missing_dictionary_file(self, git_repo):
+        git_repo.write(".commit-format.toml", "[spelling]\ndictionary = 'nope.txt'\n")
+        git_repo.commit(GOOD)
+        result = git_repo.run()
+        assert result.returncode == ExitCode.ERROR
+        assert "'spelling.dictionary': file not found: nope.txt" in result.stdout

@@ -83,6 +83,25 @@ spelling checker.
 commit-format -ns
 ```
 
+Codespell reads the project's own configuration (`.codespellrc`, `setup.cfg`
+or `pyproject.toml`) from the current directory. The `[spelling]` section of
+the template passes more options to codespell. Paths are relative to the
+template file:
+
+```toml
+[spelling]
+# A codespell configuration file in another location.
+config = ".codespellrc"
+# Built-in dictionaries to use (codespell --builtin).
+builtin = "clear,rare"
+# Extra dictionaries, "typo->fix" per line, used with the built-in ones.
+dictionary = ["words.txt"]
+# Files listing words to ignore, one per line.
+ignore_words = ["ignore.txt"]
+# Words to ignore.
+ignore_words_list = ["crate", "nd"]
+```
+
 ### Blank line after the subject
 
 The line after the subject must be empty. This check is always on, with or

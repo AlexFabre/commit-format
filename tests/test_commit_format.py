@@ -706,3 +706,49 @@ class TestHighlightFindings:
 
     def test_line_out_of_range_is_ignored(self):
         assert highlight_findings("fix: a", [(9, "teh", "the")]) == "fix: a"
+
+
+class TestSpellingOptions:
+    def test_codespell_args(self, tmp_path):
+        (tmp_path / "rc").write_text("[codespell]\n")
+        (tmp_path / "dict.txt").write_text("mendatory->mandatory\n")
+        (tmp_path / "ignore.txt").write_text("teh\n")
+        template_file = tmp_path / ".commit-format.toml"
+        template_file.write_text(
+            "[spelling]\n"
+            "config = 'rc'\n"
+            "builtin = 'clear,rare'\n"
+            "dictionary = 'dict.txt'\n"
+            "ignore_words = ['ignore.txt']\n"
+            "ignore_words_list = ['foo', 'bar']\n"
+        )
+        cf = CommitFormat()
+        cf.load_template(str(template_file))
+        assert cf.codespell_args() == [
+            "--config",
+            str(tmp_path / "rc"),
+            "--builtin",
+            "clear,rare",
+            "--dictionary",
+            "-",
+            "--dictionary",
+            str(tmp_path / "dict.txt"),
+            "--ignore-words",
+            str(tmp_path / "ignore.txt"),
+            "--ignore-words-list",
+            "foo,bar",
+        ]
+
+    def test_no_spelling_section(self):
+        assert not CommitFormat().codespell_args()
+
+    def test_missing_file(self, tmp_path):
+        (tmp_path / "here.txt").write_text("teh->the\n")
+        problems = validate_template(
+            {"spelling": {"dictionary": ["here.txt", "missing.txt"]}}, str(tmp_path)
+        )
+        assert problems == ["'spelling.dictionary': file not found: missing.txt"]
+
+    def test_wrong_type(self):
+        problems = validate_template({"spelling": {"dictionary": 3}})
+        assert problems == ["'spelling.dictionary' must be a str or list, got 3"]
