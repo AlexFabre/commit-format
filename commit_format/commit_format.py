@@ -1,6 +1,7 @@
 # pylint: disable=C0114
 # pylint: disable=C0115
 # pylint: disable=C0116
+# pylint: disable=R0904
 # pylint: disable=R0912
 # pylint: disable=R0914
 # pylint: disable=R0915
@@ -52,11 +53,12 @@ class Error(IntFlag):
     SPELLING_MISTAKES = 0x10
     LINE_LENGTH = 0x20
     URL_FORMAT = 0x40
+    BLANK_LINE_MISSING = 0x80
 
 
 # Known template keys and their expected types, by section.
 TEMPLATE_SCHEMA = {
-    "header": {"pattern": str},
+    "header": {"pattern": str, "single_line": bool},
     "body": {"required": bool, "allow_empty": bool},
     "footer": {"pattern": str},
 }
@@ -293,6 +295,21 @@ class CommitFormat:
 
         return err
 
+    def single_line_subject(self) -> bool:
+        """The subject is the first line only, unless the template opts out."""
+        if not self.commit_template:
+            return True
+        return self.commit_template.get("header", {}).get("single_line", True)
+
+    def blank_line_check(self, commit: str, commit_message: str) -> int:
+        """The line after the subject must be empty."""
+        lines = commit_message.splitlines()
+        if len(lines) < 2 or lines[1].strip() == "":
+            return 0
+        self.warning(f"Commit {commit}: missing blank line after the subject")
+        self.info(f"---\n{lines[0]}\n{RED}{lines[1]}{RESET}\n---")
+        return Error.BLANK_LINE_MISSING
+
     def load_template(self, template_path: str):
         if not os.path.isfile(template_path):
             self.error(f"Template file not found or unreadable: {template_path}")
@@ -371,14 +388,15 @@ class CommitFormat:
 
         return "\n".join(normalized_lines)
 
-    def split_message(self, message: str, has_footer: bool):
+    def split_message(self, message: str, has_footer: bool, single_line=True):
         """
         Splits a message into its header, body, and footer components.
 
         This function processes a multi-line message string and separates it into
         three parts: the header, the body, and the footer.
-        1. The header is the first line(s) of the message until two consecutive
-           line breaks are detected.
+        1. The header is the first line of the message. With `single_line` set
+           to False (legacy behavior), it is every line up to the first blank
+           line, joined with spaces.
         2. Then, if `has_footer` option is set to 'True', the function identifies
            the last non-empty line as the footer.
         3. Finally, the body consists of all lines after the header, excluding the
@@ -387,6 +405,7 @@ class CommitFormat:
         Args:
             message (str): The multi-line message to be split.
             has_footer (bool): A flag indicating whether the message contains a footer.
+            single_line (bool): The header is the first line only.
 
         Returns:
             tuple: A tuple containing four elements:
@@ -406,9 +425,10 @@ class CommitFormat:
         header = lines[0]
 
         i = 1
-        while i < len(lines) and lines[i] != "":
-            header += " " + lines[i]
-            i += 1
+        if not single_line:
+            while i < len(lines) and lines[i] != "":
+                header += " " + lines[i]
+                i += 1
         body_start = i
 
         if has_footer:
@@ -443,7 +463,9 @@ class CommitFormat:
         except KeyError:
             pass
 
-        header, body, footer, *_ = self.split_message(commit_message, footer_required)
+        header, body, footer, *_ = self.split_message(
+            commit_message, footer_required, self.single_line_subject()
+        )
 
         # Header checks
 
@@ -708,6 +730,8 @@ def main():
         error_on_commit |= commit_format.lines_length(
             commit, commit_message, args.limit
         )
+        if commit_format.single_line_subject():
+            error_on_commit |= commit_format.blank_line_check(commit, commit_message)
         if commit_format.commit_template is not None:
             error_on_commit |= commit_format.template_check(commit, commit_message)
 

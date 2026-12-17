@@ -120,3 +120,17 @@ class TestInvalidConfig:
         assert "Traceback" not in result.stderr
         assert "is not a valid regex" in result.stdout
         assert "commits passed" not in result.stdout
+
+
+class TestBlankLine:
+    def test_missing_blank_line_fails_by_default(self, git_repo):
+        git_repo.commit("fix: a\nbody\n\nmore")
+        result = git_repo.run("-ns")
+        assert result.returncode == ExitCode.VIOLATIONS
+        assert "missing blank line after the subject" in result.stdout
+
+    def test_opt_out(self, git_repo):
+        git_repo.write(".commit-format.toml", "[header]\nsingle_line = false\n")
+        git_repo.commit("fix: a\nbody\n\nmore")
+        result = git_repo.run("-ns")
+        assert result.returncode == ExitCode.OK

@@ -111,10 +111,19 @@ class TestSplitMessage:
         assert footer == "Signed-off-by: Author"
         assert len(lines) == 6
 
-    def test_multi_line_header(self):
+    def test_second_line_is_body(self):
+        cf = CommitFormat()
+        message = "fix: bug\nline 2\n\nBody text.\nSigned-off-by: Author\n\n"
+        header, body, footer, lines = cf.split_message(message, True)
+        assert header == "fix: bug"
+        assert body == ["line 2", "", "Body text."]
+        assert footer == "Signed-off-by: Author"
+        assert len(lines) == 6
+
+    def test_multi_line_header_legacy(self):
         cf = CommitFormat()
         message = "fix: bug\nheader line 2\n\nBody text.\nSigned-off-by: Author\n\n"
-        header, body, footer, lines = cf.split_message(message, True)
+        header, body, footer, lines = cf.split_message(message, True, single_line=False)
         assert header == "fix: bug header line 2"
         assert body == ["", "Body text."]
         assert footer == "Signed-off-by: Author"
@@ -194,8 +203,16 @@ pattern = "^(Signed-off-by: |Refs: ).+$"
 
     def test_missing_blank_line_after_header(self, cf_with_template):
         message = "fix: bug\nNo blank line here.\n\nSigned-off-by: Author"
+        assert cf_with_template.blank_line_check("abc123", message) == (
+            Error.BLANK_LINE_MISSING
+        )
+        # The header pattern applies to the first line only.
+        assert cf_with_template.template_check("abc123", message) == 0
+
+    def test_header_pattern_matches_first_line_only(self, cf_with_template):
+        message = "broken\nfix: looks valid\n\nBody.\n\nSigned-off-by: Author"
         errors = cf_with_template.template_check("abc123", message)
-        assert errors & Error.BODY_MISSING
+        assert errors & Error.HEADER_PATTERN_MISMATCH
 
     def test_empty_body(self, cf_with_template):
         message = "fix: bug\n\n\n\nSigned-off-by: Author"
@@ -407,3 +424,27 @@ class TestValidateTemplate:
             cf.load_template(str(template_file))
         assert exc_info.value.code == 2
         assert "'header.pattern' is not a valid regex" in capsys.readouterr().out
+
+
+class TestBlankLineCheck:
+    def test_subject_only(self):
+        assert CommitFormat().blank_line_check("abc", "fix: a") == 0
+
+    def test_blank_line_present(self):
+        assert CommitFormat().blank_line_check("abc", "fix: a\n\nbody") == 0
+
+    def test_whitespace_only_line_counts_as_blank(self):
+        assert CommitFormat().blank_line_check("abc", "fix: a\n  \nbody") == 0
+
+    def test_blank_line_missing(self):
+        message = "fix: a\nbody\n\nmore\n\nSigned-off-by: A <a@b.c>"
+        assert CommitFormat().blank_line_check("abc", message) == (
+            Error.BLANK_LINE_MISSING
+        )
+
+    def test_single_line_opt_out(self, tmp_path):
+        cf = CommitFormat()
+        template_file = tmp_path / ".commit-format"
+        template_file.write_text("[header]\nsingle_line = false\n")
+        cf.load_template(str(template_file))
+        assert cf.single_line_subject() is False
