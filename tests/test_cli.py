@@ -563,6 +563,26 @@ class TestConfigV1:
             result.stdout
         )
 
+    def test_subject_max_length(self, git_repo):
+        git_repo.write(
+            ".commit-format.toml", V1 + "[rules.subject-max-length]\nmax = 50\n"
+        )
+        sha = git_repo.commit(
+            "fix: " + "x" * 50 + "\n\nThe body can be longer than 50."
+        )
+        result = git_repo.run("-ns", "--format", "compact")
+        assert result.returncode == ExitCode.VIOLATIONS
+        assert result.stdout.splitlines() == [
+            f"{sha}:1: subject-max-length: subject exceeds 50 chars limit (55)"
+        ]
+
+    def test_subject_max_length_needs_max(self, git_repo):
+        git_repo.write(".commit-format.toml", V1 + "[rules.subject-max-length]\n")
+        git_repo.commit(GOOD)
+        result = git_repo.run("-ns")
+        assert result.returncode == ExitCode.ERROR
+        assert "'rules.subject-max-length' needs 'max'" in result.stdout
+
     def test_base_from_config(self, git_repo):
         git_repo.commit(TOO_LONG)
         git_repo.git("branch", "-q", "base")

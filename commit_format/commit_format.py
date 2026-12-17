@@ -92,6 +92,7 @@ class Error(IntFlag):
     TRAILER_FORBIDDEN = 0x200
     TRAILER_NOT_LAST = 0x400
     TRAILER_PATTERN_MISMATCH = 0x800
+    SUBJECT_LENGTH = 0x1000
 
 
 # The rule of the catalog (config.RULES) that each kind of violation belongs to.
@@ -108,6 +109,7 @@ ERROR_RULES = {
     Error.TRAILER_FORBIDDEN: "trailer-forbidden",
     Error.TRAILER_NOT_LAST: "trailer-last",
     Error.TRAILER_PATTERN_MISMATCH: "trailer-pattern",
+    Error.SUBJECT_LENGTH: "subject-max-length",
 }
 
 
@@ -558,6 +560,8 @@ class CommitFormat:
         errors = 0
         if self.spelling_enabled():
             errors |= self.spell_check(commit, message, spelling_findings)
+        if self.config.enabled("subject-max-length"):
+            errors |= self.subject_length_check(commit, message)
         if self.config.enabled("line-max-length"):
             errors |= self.lines_length(commit, message, self.line_limit())
         if (
@@ -620,6 +624,21 @@ class CommitFormat:
     def single_line_subject(self) -> bool:
         """The subject is the first line only, unless a legacy config opts out."""
         return not self.config.join_subject
+
+    def subject_length_check(self, commit: str, commit_message: str) -> int:
+        """The subject (first line) must not be longer than its own limit."""
+        limit = self.config.option("subject-max-length", "max")
+        subject = commit_message.split("\n", 1)[0]
+        if len(subject) <= limit:
+            return 0
+        self.report(
+            commit,
+            Error.SUBJECT_LENGTH,
+            f"subject exceeds {limit} chars limit ({len(subject)})",
+            line=1,
+            details=[f"---\n{subject[:limit]}{paint(RED, subject[limit:])}\n---"],
+        )
+        return Error.SUBJECT_LENGTH
 
     def blank_line_check(self, commit: str, commit_message: str) -> int:
         """The line after the subject must be empty."""

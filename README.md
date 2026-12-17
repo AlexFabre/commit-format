@@ -163,6 +163,9 @@ Rules marked *on* are checked without a config file. The others are off until
 the config file has a section for them.
 
 - `subject-pattern`: the subject (first line) matches the regex `pattern`.
+- `subject-max-length`: the subject is not longer than `max`, checked in
+  addition to `line-max-length`. Use it for a subject limit shorter than the
+  body's, such as 50.
 - `blank-line-after-subject` (*on*): the line after the subject is empty.
 - `line-max-length` (*on*): no line is longer than `max` (default 72).
 - `url-format` (*on*): a line too long because of a URL has the form
