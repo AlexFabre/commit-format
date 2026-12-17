@@ -686,11 +686,20 @@ class CommitFormat:
         self._warn_control_characters(self.commit_template)
         self.template_dir = os.path.dirname(os.path.abspath(template_path))
 
-        legacy = "version" not in self.commit_template
+        legacy = not {"version", "extends"} & self.commit_template.keys()
         if legacy:
             problems = validate_template(self.commit_template, self.template_dir)
         else:
-            problems = cfg.validate(self.commit_template, self.template_dir)
+            try:
+                self.commit_template = cfg.resolve_extends(
+                    self.commit_template,
+                    self.template_dir,
+                    (os.path.abspath(template_path),),
+                )
+            except cfg.ConfigError as exc:
+                problems = exc.problems
+            else:
+                problems = cfg.validate(self.commit_template, self.template_dir)
         if problems:
             for problem in problems:
                 self.error(f"Config {template_path}: {problem}")
