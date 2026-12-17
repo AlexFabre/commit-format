@@ -1,0 +1,168 @@
+# pylint: disable=C0114
+# pylint: disable=C0115
+# pylint: disable=C0116
+# pylint: disable=R0903
+
+from commit_format.config import (
+    RULES,
+    default_config,
+    is_exempt,
+    legacy_to_v1,
+    normalize,
+    validate,
+)
+
+
+class TestDefaults:
+    def test_default_rules(self):
+        config = default_config()
+        enabled = sorted(rule for rule in RULES if config.enabled(rule))
+        assert enabled == [
+            "blank-line-after-subject",
+            "line-max-length",
+            "spelling",
+            "url-format",
+        ]
+        assert config.option("line-max-length", "max") == 72
+
+    def test_section_enables_a_rule(self):
+        config = normalize({"version": 1, "rules": {"body-required": {}}})
+        assert config.severity("body-required") == "error"
+
+    def test_severity(self):
+        config = normalize(
+            {"version": 1, "rules": {"spelling": {"severity": "warning"}}}
+        )
+        assert config.severity("spelling") == "warning"
+
+    def test_options_override_defaults(self):
+        config = normalize({"version": 1, "rules": {"line-max-length": {"max": 80}}})
+        assert config.option("line-max-length", "max") == 80
+
+
+class TestValidate:
+    def test_valid(self, tmp_path):
+        (tmp_path / "words.txt").write_text("teh->the\n")
+        raw = {
+            "version": 1,
+            "rules": {
+                "subject-pattern": {"pattern": "^fix: "},
+                "line-max-length": {"max": 80},
+                "trailer-required": {"trailers": ["Signed-off-by"]},
+                "trailer-pattern": {"patterns": {"Signed-off-by": ".+"}},
+                "spelling": {"severity": "warning", "dictionary": "words.txt"},
+            },
+            "exempt": {"merges": True, "fixup": True},
+        }
+        assert not validate(raw, str(tmp_path))
+
+    def test_unsupported_version(self):
+        assert validate({"version": 2}) == [
+            "unsupported config version 2: this commit-format reads version 1"
+        ]
+
+    def test_unknown_rule(self):
+        assert validate({"version": 1, "rules": {"subject-patern": {}}}) == [
+            "unknown rule 'subject-patern', did you mean 'subject-pattern'?"
+        ]
+
+    def test_unknown_option(self):
+        raw = {"version": 1, "rules": {"line-max-length": {"maximum": 80}}}
+        assert validate(raw) == [
+            "unknown key 'rules.line-max-length.maximum', did you mean 'max'?"
+        ]
+
+    def test_bad_severity(self):
+        raw = {"version": 1, "rules": {"spelling": {"severity": "warn"}}}
+        assert validate(raw) == [
+            "'rules.spelling.severity' must be one of error, warning, off, got 'warn'"
+        ]
+
+    def test_missing_required_option(self):
+        raw = {"version": 1, "rules": {"subject-pattern": {}}}
+        assert validate(raw) == ["'rules.subject-pattern' needs 'pattern'"]
+
+    def test_required_option_not_needed_when_off(self):
+        raw = {"version": 1, "rules": {"subject-pattern": {"severity": "off"}}}
+        assert not validate(raw)
+
+    def test_bad_values(self):
+        raw = {
+            "version": 1,
+            "rules": {
+                "line-max-length": {"max": "80"},
+                "subject-pattern": {"pattern": "("},
+                "trailer-forbidden": {"trailers": "Co-Authored-By"},
+            },
+        }
+        problems = validate(raw)
+        assert (
+            problems[0]
+            == "'rules.line-max-length.max' must be a positive integer, got '80'"
+        )
+        assert problems[1].startswith(
+            "'rules.subject-pattern.pattern' is not a valid regex"
+        )
+        assert problems[2] == (
+            "'rules.trailer-forbidden.trailers' must be a list of strings,"
+            " got 'Co-Authored-By'"
+        )
+
+    def test_unknown_top_level_key_and_exemption(self):
+        raw = {"version": 1, "header": {}, "exempt": {"merge": True}}
+        assert validate(raw) == [
+            "unknown key 'header'",
+            "unknown key 'exempt.merge', did you mean 'merges'?",
+        ]
+
+
+class TestLegacy:
+    def test_conversion(self):
+        legacy = {
+            "header": {"pattern": "^fix: ", "single_line": False},
+            "body": {"required": True},
+            "footer": {
+                "pattern": "^Signed-off-by: ",
+                "required": ["Signed-off-by"],
+                "forbidden": ["Co-Authored-By"],
+                "last": "Signed-off-by",
+                "patterns": {"Signed-off-by": ".+"},
+            },
+            "spelling": {"builtin": "clear"},
+        }
+        v1, join_subject = legacy_to_v1(legacy)
+        assert join_subject is True
+        assert v1 == {
+            "version": 1,
+            "rules": {
+                "subject-pattern": {"pattern": "^fix: "},
+                "blank-line-after-subject": {"severity": "off"},
+                "body-required": {},
+                "footer-pattern": {"pattern": "^Signed-off-by: "},
+                "trailer-required": {"trailers": ["Signed-off-by"]},
+                "trailer-forbidden": {"trailers": ["Co-Authored-By"]},
+                "trailer-last": {"trailer": "Signed-off-by"},
+                "trailer-pattern": {"patterns": {"Signed-off-by": ".+"}},
+                "spelling": {"builtin": "clear"},
+            },
+        }
+        assert not validate(v1)
+
+    def test_allow_empty(self):
+        assert legacy_to_v1({"body": {"allow_empty": False}})[0]["rules"] == {
+            "body-required": {}
+        }
+        assert not legacy_to_v1({"body": {"allow_empty": True}})[0]["rules"]
+
+
+class TestExempt:
+    def test_fixup_and_revert(self):
+        config = normalize({"version": 1, "exempt": {"fixup": True, "revert": True}})
+        assert is_exempt(config, "fixup! fix: a")
+        assert is_exempt(config, "squash! fix: a")
+        assert is_exempt(config, "amend! fix: a")
+        assert is_exempt(config, 'Revert "fix: a"')
+        assert not is_exempt(config, "fix: a")
+
+    def test_not_exempt_by_default(self):
+        assert not is_exempt(default_config(), "fixup! fix: a")
