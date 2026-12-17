@@ -7,15 +7,15 @@
 
 import argparse
 import json
+import os
+import re
+import shutil
 import subprocess
 import sys
-import re
 import tomllib
-import os
-import shutil
-from importlib.metadata import version, PackageNotFoundError
-from urllib.parse import urlparse
 from enum import IntFlag
+from importlib.metadata import PackageNotFoundError, version
+from urllib.parse import urlparse
 
 
 def get_version() -> str:
@@ -216,12 +216,10 @@ class CommitFormat:
             line_length = len(line)
             if line_length > length_limit:
                 if contains_url(line):
-                    # Check for lines containing URLs
-                    if is_url(line.split()[-1]):
-                        if len(line.split()) == 2:
-                            # Comply with expected format for URL:
-                            # [index] url://...
-                            continue
+                    # Check for lines containing URLs.
+                    # Comply with expected format for URL: [index] url://...
+                    if is_url(line.split()[-1]) and len(line.split()) == 2:
+                        continue
                     url_format_error = True
 
                 length_exceeded += 1
@@ -272,9 +270,9 @@ class CommitFormat:
             normalized_template = self._normalize_template(raw_template.decode("utf-8"))
             try:
                 self.commit_template = tomllib.loads(normalized_template)
-            except tomllib.TOMLDecodeError as exc:
+            except tomllib.TOMLDecodeError:
                 self.error(f"Template file is not valid TOML: {template_path}")
-                raise exc
+                raise
         else:
             self.error(f"Template file not found or unreadable: {template_path}")
             sys.exit(2)

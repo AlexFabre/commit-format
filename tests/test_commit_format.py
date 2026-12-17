@@ -6,12 +6,12 @@
 import pytest
 
 from commit_format.commit_format import (
-    is_url,
-    contains_url,
     CommitFormat,
+    Error,
+    contains_url,
     find_config_file,
     get_version,
-    Error,
+    is_url,
 )
 
 
