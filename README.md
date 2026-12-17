@@ -284,6 +284,23 @@ strict template. Option `--no-merges` skips them.
 commit-format --no-merges
 ```
 
+### `--format` Output format
+
+`--format text` (the default) is meant for people. The other formats print one
+entry per finding on stdout, and send other messages and errors to stderr:
+
+- `compact`: one line per finding, `<commit>:<line>: <rule>: <message>`.
+- `json`: a list of findings, each with `commit`, `line`, `rule`, `message`
+  and `severity`.
+- `github`: GitHub Actions workflow commands, shown as annotations.
+
+```sh
+$ commit-format --format compact
+1a2b3c4:1: line-length: line exceeds 72 chars limit (105)
+1a2b3c4:2: blank-line-missing: missing blank line after the subject
+1a2b3c4:4: trailer-forbidden: forbidden trailer Co-Authored-By
+```
+
 ### `--color` Colored output
 
 `--color auto` (the default) colors the output only when it is a terminal and
