@@ -1,6 +1,7 @@
 # pylint: disable=C0114
 # pylint: disable=C0115
 # pylint: disable=C0116
+# pylint: disable=C0302
 # pylint: disable=R0904
 # pylint: disable=R0912
 # pylint: disable=R0914
@@ -284,8 +285,7 @@ class CommitFormat:
             return 0
 
         self.warning(f"Commit {commit} has spelling mistakes")
-        faulty_words = [word for _, word, _ in findings]
-        self.info(self.highlight_words_in_txt(f"---\n{commit_message}", faulty_words))
+        self.info(f"---\n{highlight_findings(commit_message, findings)}")
         propositions = "\n".join(
             f"\tline {line}: {word} ==> {fix}" for line, word, fix in findings
         )
@@ -733,6 +733,34 @@ def check_regex(name: str, value) -> list:
     except re.error as exc:
         return [f"'{name}' is not a valid regex: {exc}"]
     return []
+
+
+def highlight_findings(message: str, findings: list) -> str:
+    """
+    Highlight the misspelled words of a message, on the lines they were found.
+
+    Findings are (line number, word, fix) tuples. Every whole-word occurrence of
+    a word on its line is highlighted, so a typo repeated on one line or on
+    several lines is marked each time.
+    """
+    words_by_line = {}
+    for line_number, word, _ in findings:
+        words_by_line.setdefault(line_number, set()).add(word)
+
+    lines = message.splitlines()
+    for line_number, words in words_by_line.items():
+        if not 1 <= line_number <= len(lines):
+            continue
+        # Longest first, so a word that contains another one is matched whole.
+        alternatives = "|".join(
+            re.escape(w) for w in sorted(words, key=len, reverse=True)
+        )
+        lines[line_number - 1] = re.sub(
+            rf"(?<!\w)(?:{alternatives})(?!\w)",
+            lambda m: paint(RED, m.group(0)),
+            lines[line_number - 1],
+        )
+    return "\n".join(lines)
 
 
 def parse_codespell_output(output: str) -> list:
