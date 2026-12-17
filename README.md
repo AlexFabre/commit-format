@@ -231,6 +231,30 @@ created:
 exec commit-format --file "$1"
 ```
 
+### pre-commit
+
+With the [pre-commit](https://pre-commit.com) framework, add this repository to
+your `.pre-commit-config.yaml`:
+
+```yaml
+repos:
+  - repo: https://github.com/AlexFabre/commit-format
+    rev: v0.4.0  # a release tag, v0.4.0 or later
+    hooks:
+      # Check each new commit message.
+      - id: commit-format
+      # Check every commit of the branch before pushing.
+      - id: commit-format-branch
+```
+
+Then install the hooks for the stages they use:
+
+```sh
+pre-commit install --hook-type commit-msg --hook-type pre-push
+```
+
+Options go in `args`, for example `args: [--no-spelling]`.
+
 ### `--no-merges` Skip merge commits
 
 Merge commits are checked by default. A merge such as

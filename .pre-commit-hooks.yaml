@@ -1,0 +1,21 @@
+# Hooks for the pre-commit framework: https://pre-commit.com
+
+# Check the message of each new commit, before the commit is created.
+- id: commit-format
+  name: commit-format
+  description: Check the format of the commit message.
+  entry: commit-format --file
+  language: python
+  stages: [commit-msg]
+  minimum_pre_commit_version: "3.2.0"
+
+# Check every commit of the branch against its base branch.
+- id: commit-format-branch
+  name: commit-format (branch)
+  description: Check the format of every commit of the branch.
+  entry: commit-format
+  language: python
+  stages: [pre-push, manual]
+  pass_filenames: false
+  always_run: true
+  minimum_pre_commit_version: "3.2.0"
