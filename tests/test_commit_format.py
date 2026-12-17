@@ -290,7 +290,7 @@ class TestLoadTemplate:
         template_file.write_text('[header]\npattern = "^(?!.*\\bwip\\b).+$"\n')
         cf.load_template(str(template_file))
         out = capsys.readouterr().out
-        assert "'header.pattern' contains control characters ('\\x08')" in out
+        assert "Config 'header.pattern' contains control characters ('\\x08')" in out
 
     def test_literal_string_keeps_escapes(self, tmp_path, capsys):
         cf = CommitFormat()

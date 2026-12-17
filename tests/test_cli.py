@@ -49,7 +49,7 @@ class TestExitCodes:
 
     def test_missing_config_file(self, git_repo):
         git_repo.commit(GOOD)
-        result = git_repo.run("-ns", "-t", "does-not-exist.toml")
+        result = git_repo.run("-ns", "-c", "does-not-exist.toml")
         assert result.returncode == ExitCode.ERROR
 
     def test_outside_git_repository(self, tmp_path_factory, git_repo):
@@ -309,7 +309,7 @@ class TestSpellingOptions:
             ".config/commit-format.toml", "[spelling]\nconfig = 'codespellrc'\n"
         )
         git_repo.commit("fix: a\n\nThe teh word.")
-        result = git_repo.run("-t", ".config/commit-format.toml")
+        result = git_repo.run("-c", ".config/commit-format.toml")
         assert result.returncode == ExitCode.OK
 
     def test_project_codespellrc_is_used(self, git_repo):
@@ -403,10 +403,10 @@ class TestOutputFormats:
 
     def test_errors_go_to_stderr(self, git_repo):
         git_repo.commit(GOOD)
-        result = git_repo.run("-ns", "--format", "json", "-t", "missing.toml")
+        result = git_repo.run("-ns", "--format", "json", "-c", "missing.toml")
         assert result.returncode == ExitCode.ERROR
         assert result.stdout == ""
-        assert "Template file not found" in result.stderr
+        assert "Config file not found" in result.stderr
 
     def test_file_mode(self, git_repo):
         git_repo.write("MSG", TOO_LONG + "\n")
@@ -444,3 +444,27 @@ class TestHead:
         result = git_repo.run("-ns", "--head", "nope")
         assert result.returncode == ExitCode.ERROR
         assert "Head 'nope' not found." in result.stdout
+
+
+class TestConfigOption:
+    def test_deprecated_template_option(self, git_repo):
+        git_repo.write("cfg.toml", "[body]\nrequired = true\n")
+        git_repo.commit("fix: no body")
+        result = git_repo.run("-ns", "-t", "cfg.toml")
+        assert result.returncode == ExitCode.VIOLATIONS
+        assert "Option -t/--template is deprecated" in result.stdout
+
+    def test_config_option(self, git_repo):
+        git_repo.write("cfg.toml", "[body]\nrequired = true\n")
+        git_repo.commit("fix: no body")
+        result = git_repo.run("-ns", "--config", "cfg.toml")
+        assert result.returncode == ExitCode.VIOLATIONS
+        assert "deprecated" not in result.stdout
+
+    def test_toml_file_has_priority(self, git_repo):
+        git_repo.write(".commit-format", "[body]\nrequired = true\n")
+        git_repo.write(".commit-format.toml", "[body]\nrequired = false\n")
+        git_repo.commit("fix: no body")
+        result = git_repo.run("-ns")
+        assert "Using config file: .commit-format.toml" in result.stdout
+        assert result.returncode == ExitCode.OK
