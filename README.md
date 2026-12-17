@@ -140,6 +140,8 @@ fixup = true
 The file has these top-level keys:
 
 - `version`: the format version, `1`. It is required.
+- `extends`: a preset or a config file to start from. See
+  [Presets](#presets-and-extends).
 - `[general]`: settings that are not rules. `base` is the base branch (see
   `-b`). The command line has priority over it.
 - `[rules.<name>]`: one section per rule to enable or configure. A section
@@ -235,6 +237,43 @@ revert = true   # commits created by git revert
 ```
 
 Exempt commits are skipped, and reported as skipped with `-v`.
+
+#### Presets and `extends`
+
+A config file can start from a built-in preset, or from another config file,
+and change only what differs:
+
+```toml
+version = 1
+extends = "zephyr"
+
+[rules.line-max-length]
+max = 72   # override one value
+```
+
+`extends` takes a preset name, or the path of a version 1 config file,
+relative to the config file that names it. An extended file can itself extend
+another one. The config is merged over its base: tables merge key by key (a
+rule section changes only the options it sets, and `patterns` gains or replaces
+single trailers), while other values, lists included, replace those of the base.
+Turn off a rule of the base with `severity = "off"`.
+
+Built-in presets:
+
+- `conventional`: the subject syntax of
+  [Conventional Commits 1.0.0](https://www.conventionalcommits.org/en/v1.0.0/):
+  `type(scope)!: description`, with any type. Override `subject-pattern` to
+  allow only some types.
+- `zephyr`: the
+  [Zephyr Project commit guidelines](https://docs.zephyrproject.org/latest/contribute/guidelines.html#commit-guidelines),
+  as its CI checks them: an `area: summary` subject (not `subsys:` or
+  `treewide:`), a body, lines of 75 characters at most (lines with a URL are
+  not checked), a `Signed-off-by` with a full name, no `Change-Id`, and the
+  [`Assisted-by: Agent:model [tools]`](https://docs.zephyrproject.org/latest/contribute/guidelines.html#ai-coding-assistants)
+  format for AI assistance.
+
+The source of each preset is in
+[commit_format/presets.py](commit_format/presets.py).
 
 #### Legacy config format
 

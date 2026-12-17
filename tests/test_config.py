@@ -3,12 +3,19 @@
 # pylint: disable=C0116
 # pylint: disable=R0903
 
+import re
+
+import pytest
+
+from commit_format import presets
 from commit_format.config import (
     RULES,
+    ConfigError,
     default_config,
     is_exempt,
     legacy_to_v1,
     normalize,
+    resolve_extends,
     validate,
 )
 
@@ -179,3 +186,108 @@ class TestGeneral:
             "'general.base' must be a str, got 1",
             "unknown key 'general.bsae', did you mean 'base'?",
         ]
+
+
+class TestPresets:
+    @pytest.mark.parametrize("name", sorted(presets.PRESETS))
+    def test_preset_is_valid(self, name):
+        assert not validate(presets.load(name))
+
+    @pytest.mark.parametrize(
+        ("subject", "valid"),
+        [
+            ("feat: add a thing", True),
+            ("fix(parser)!: drop the old syntax", True),
+            ("docs: explain", True),
+            ("feat:no space", False),
+            ("feat(): empty scope", False),
+            ("add a thing", False),
+        ],
+    )
+    def test_conventional_subject(self, subject, valid):
+        pattern = presets.load("conventional")["rules"]["subject-pattern"]["pattern"]
+        assert bool(re.match(pattern, subject)) is valid
+
+    @pytest.mark.parametrize(
+        ("subject", "valid"),
+        [
+            ("drivers: sensor: abcd1234: fix bus I/O error handling", True),
+            ("Bluetooth: Shell: add a command", True),
+            ("subsys: fix it", False),
+            ("treewide: fix it", False),
+            ("fix it", False),
+        ],
+    )
+    def test_zephyr_subject(self, subject, valid):
+        pattern = presets.load("zephyr")["rules"]["subject-pattern"]["pattern"]
+        assert bool(re.match(pattern, subject)) is valid
+
+
+class TestExtends:
+    def test_preset(self):
+        raw = {
+            "version": 1,
+            "extends": "zephyr",
+            "rules": {"line-max-length": {"max": 72}},
+        }
+        merged = resolve_extends(raw, ".")
+        assert "extends" not in merged
+        assert merged["rules"]["line-max-length"] == {"max": 72}
+        assert merged["rules"]["body-required"] == {}
+
+    def test_tables_merge_key_by_key(self):
+        raw = {
+            "version": 1,
+            "extends": "zephyr",
+            "rules": {"trailer-pattern": {"patterns": {"Fixes": "^#[0-9]+$"}}},
+        }
+        patterns = resolve_extends(raw, ".")["rules"]["trailer-pattern"]["patterns"]
+        assert sorted(patterns) == ["Assisted-by", "Fixes", "Signed-off-by"]
+
+    def test_lists_replace(self):
+        raw = {
+            "version": 1,
+            "extends": "zephyr",
+            "rules": {"trailer-forbidden": {"trailers": ["Co-authored-by"]}},
+        }
+        merged = resolve_extends(raw, ".")
+        assert merged["rules"]["trailer-forbidden"]["trailers"] == ["Co-authored-by"]
+
+    def test_file_with_paths_relative_to_it(self, tmp_path):
+        shared = tmp_path / "shared"
+        shared.mkdir()
+        (shared / "base.toml").write_text(
+            "version = 1\nextends = 'conventional'\n"
+            "[rules.spelling]\nignore_words = ['words.txt']\n"
+        )
+        raw = {"version": 1, "extends": "shared/base.toml"}
+        merged = resolve_extends(raw, str(tmp_path))
+        assert merged["rules"]["spelling"]["ignore_words"] == [
+            str(shared / "words.txt")
+        ]
+        assert "subject-pattern" in merged["rules"]
+
+    def test_unknown_preset(self):
+        with pytest.raises(ConfigError) as exc:
+            resolve_extends({"version": 1, "extends": "zepyhr"}, ".")
+        assert exc.value.problems == ["unknown preset 'zepyhr', did you mean 'zephyr'?"]
+
+    def test_missing_file(self, tmp_path):
+        with pytest.raises(ConfigError, match="extended config not found"):
+            resolve_extends({"version": 1, "extends": "base.toml"}, str(tmp_path))
+
+    def test_base_needs_version(self, tmp_path):
+        (tmp_path / "base.toml").write_text("[body]\nrequired = true\n")
+        with pytest.raises(ConfigError, match="'version = 1' is required"):
+            resolve_extends({"version": 1, "extends": "base.toml"}, str(tmp_path))
+
+    def test_cycle(self, tmp_path):
+        (tmp_path / "a.toml").write_text("version = 1\nextends = 'b.toml'\n")
+        (tmp_path / "b.toml").write_text("version = 1\nextends = 'a.toml'\n")
+        top = str(tmp_path / "a.toml")
+        with pytest.raises(ConfigError, match="makes a cycle"):
+            resolve_extends({"version": 1, "extends": "b.toml"}, str(tmp_path), (top,))
+
+    def test_not_a_string(self):
+        with pytest.raises(ConfigError, match="'extends' must be a str"):
+            resolve_extends({"version": 1, "extends": ["zephyr"]}, ".")

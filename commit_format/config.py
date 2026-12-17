@@ -9,7 +9,13 @@ file without `version` uses the legacy format ([header], [body], [footer],
 import difflib
 import os
 import re
+import tomllib
 from dataclasses import dataclass, field
+
+if __package__:
+    from . import presets
+else:  # commit_format.py run as a script: its directory is on sys.path
+    import presets  # type: ignore[no-redef]  # pylint: disable=import-error
 
 FORMAT_VERSION = 1
 
@@ -107,7 +113,7 @@ EXEMPTIONS = {
 # [general]: settings that are not rules. Option name -> type.
 GENERAL = {"base": str}
 
-TOP_LEVEL = {"version", "general", "rules", "exempt"}
+TOP_LEVEL = {"version", "extends", "general", "rules", "exempt"}
 
 
 @dataclass
@@ -183,6 +189,108 @@ def legacy_to_v1(raw: dict) -> tuple:
     if raw.get("spelling"):
         rules["spelling"] = dict(raw["spelling"])
     return {"version": FORMAT_VERSION, "rules": rules}, join_subject
+
+
+class ConfigError(Exception):
+    """A config that cannot be loaded, with its problems."""
+
+    def __init__(self, problems: list):
+        super().__init__("; ".join(problems))
+        self.problems = problems
+
+
+def resolve_extends(raw: dict, base_dir: str, chain: tuple = ()) -> dict:
+    """
+    Apply 'extends': merge the config over the preset or file it extends.
+
+    Tables merge key by key, so a config can change one option of a rule of
+    its base. Other values, lists included, replace those of the base. Path
+    options are made absolute, relative to the file that sets them. `chain`
+    holds the configs being resolved, to report cycles. Raise ConfigError.
+    """
+    raw = absolute_paths(raw, base_dir)
+    extends = raw.get("extends")
+    if extends is None:
+        return raw
+    if not isinstance(extends, str):
+        raise ConfigError([f"'extends' must be a str, got {extends!r}"])
+
+    if is_path(extends):
+        source = os.path.abspath(os.path.join(base_dir, extends))
+        base_raw = load_file(source)
+        base_base_dir = os.path.dirname(source)
+    elif extends in presets.PRESETS:
+        source = f"preset {extends}"
+        base_raw = presets.load(extends)
+        base_base_dir = base_dir
+    else:
+        known = presets.PRESETS
+        raise ConfigError([unknown("preset", f"'{extends}'", extends, known)])
+    if source in chain:
+        raise ConfigError(
+            [f"'extends' makes a cycle: {' -> '.join(chain + (source,))}"]
+        )
+    if base_raw.get("version") != FORMAT_VERSION:
+        raise ConfigError(
+            [f"extended config {extends}: 'version = {FORMAT_VERSION}' is required"]
+        )
+
+    base = resolve_extends(base_raw, base_base_dir, chain + (source,))
+    merged = merge(base, raw)
+    del merged["extends"]
+    return merged
+
+
+def is_path(extends: str) -> bool:
+    """True when 'extends' names a file rather than a built-in preset."""
+    return extends.endswith(".toml") or "/" in extends or "\\" in extends
+
+
+def load_file(path: str) -> dict:
+    """Read an extended config file. Raise ConfigError."""
+    try:
+        with open(path, "rb") as f:
+            return tomllib.load(f)
+    except FileNotFoundError as exc:
+        raise ConfigError([f"extended config not found: {path}"]) from exc
+    except (OSError, tomllib.TOMLDecodeError) as exc:
+        raise ConfigError([f"extended config {path}: {exc}"]) from exc
+
+
+def merge(base: dict, override: dict) -> dict:
+    """Merge two configs: tables key by key, other values replaced."""
+    merged = dict(base)
+    for key, value in override.items():
+        if isinstance(value, dict) and isinstance(merged.get(key), dict):
+            merged[key] = merge(merged[key], value)
+        else:
+            merged[key] = value
+    return merged
+
+
+def absolute_paths(raw: dict, base_dir: str) -> dict:
+    """Return the config with its path options made absolute, relative to base_dir."""
+    rules = raw.get("rules")
+    if not isinstance(rules, dict):
+        return raw
+    resolved = {}
+    for rule_id, options in rules.items():
+        if rule_id in RULES and isinstance(options, dict):
+            options = dict(options)
+            for key, kind in RULES[rule_id].options.items():
+                if kind in (PATH, PATHS) and key in options:
+                    options[key] = absolute(options[key], base_dir)
+        resolved[rule_id] = options
+    return {**raw, "rules": resolved}
+
+
+def absolute(value, base_dir: str):
+    """A path, or a list of paths, joined to base_dir. Other values are kept."""
+    if isinstance(value, str):
+        return os.path.join(base_dir, value)
+    if isinstance(value, list):
+        return [os.path.join(base_dir, v) if isinstance(v, str) else v for v in value]
+    return value
 
 
 def validate(raw: dict, base_dir: str = ".") -> list:

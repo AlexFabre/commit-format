@@ -583,6 +583,32 @@ class TestConfigV1:
         assert result.returncode == ExitCode.ERROR
         assert "'rules.subject-max-length' needs 'max'" in result.stdout
 
+    def test_extends_preset(self, git_repo):
+        git_repo.write(
+            ".commit-format.toml",
+            V1 + "extends = 'zephyr'\n[rules.trailer-required]\nseverity = 'warning'\n",
+        )
+        good = git_repo.commit(
+            "drivers: sensor: fix bus I/O error handling\n\n"
+            "Retry the transfer once.\n\n"
+            "Signed-off-by: Jane Doe <jane@example.com>"
+        )
+        bad = git_repo.commit("fix it\n\nWith a body.")
+        result = git_repo.run("-ns", "--format", "compact")
+        assert result.returncode == ExitCode.VIOLATIONS
+        assert good not in result.stdout
+        assert result.stdout.splitlines() == [
+            f"{bad}:1: subject-pattern: header does not match required pattern",
+            f"{bad}: trailer-required: missing trailer Signed-off-by",
+        ]
+
+    def test_extends_unknown_preset(self, git_repo):
+        git_repo.write(".commit-format.toml", V1 + "extends = 'zepyhr'\n")
+        git_repo.commit(GOOD)
+        result = git_repo.run("-ns")
+        assert result.returncode == ExitCode.ERROR
+        assert "unknown preset 'zepyhr', did you mean 'zephyr'?" in result.stdout
+
     def test_base_from_config(self, git_repo):
         git_repo.commit(TOO_LONG)
         git_repo.git("branch", "-q", "base")
