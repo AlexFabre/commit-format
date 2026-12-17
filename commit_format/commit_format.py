@@ -54,17 +54,33 @@ class Error(IntFlag):
     LINE_LENGTH = 0x20
     URL_FORMAT = 0x40
     BLANK_LINE_MISSING = 0x80
+    TRAILER_MISSING = 0x100
+    TRAILER_FORBIDDEN = 0x200
+    TRAILER_NOT_LAST = 0x400
+    TRAILER_PATTERN_MISMATCH = 0x800
 
 
 # Known template keys and their expected types, by section.
 TEMPLATE_SCHEMA = {
     "header": {"pattern": str, "single_line": bool},
     "body": {"required": bool, "allow_empty": bool},
-    "footer": {"pattern": str},
+    "footer": {
+        "pattern": str,
+        "required": list,
+        "forbidden": list,
+        "last": str,
+        "patterns": dict,
+    },
 }
+
+# A line that starts a trailer: "Token: value".
+TRAILER_LINE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9-]*\s*:")
 
 # Keys whose value is a regular expression.
 REGEX_KEYS = {("header", "pattern"), ("footer", "pattern")}
+
+# Keys whose value is a table of regular expressions.
+REGEX_TABLES = {("footer", "patterns")}
 
 
 def is_url(url: str) -> bool:
@@ -126,12 +142,16 @@ class CommitFormat:
         if self.verbosity:
             print(text)
 
-    def git(self, *args: str) -> str:
+    def git(self, *args: str, input_text: str | None = None) -> str:
         """Run a git command and return its output. Exit with ERROR if it fails."""
         self.debug(f"git {' '.join(args)}")
         try:
             result = subprocess.run(
-                ["git", *args], capture_output=True, text=True, check=False
+                ["git", *args],
+                input=input_text,
+                capture_output=True,
+                text=True,
+                check=False,
             )
         except FileNotFoundError:
             self.error("git not found")
@@ -388,30 +408,45 @@ class CommitFormat:
 
         return "\n".join(normalized_lines)
 
-    def split_message(self, message: str, has_footer: bool, single_line=True):
+    def parse_trailers(self, message: str) -> list:
+        """
+        Return the trailers of a message as (token, value) pairs, in order.
+
+        Uses git's own rules (git interpret-trailers --parse): trailers are
+        found in the last paragraph only, never in the subject.
+        """
+        output = self.git(
+            "interpret-trailers", "--parse", "--no-divider", input_text=message + "\n"
+        )
+        trailers = []
+        for line in output.splitlines():
+            token, _, value = line.partition(":")
+            trailers.append((token.strip(), value.strip()))
+        return trailers
+
+    def split_message(self, message: str, single_line=True, trailers=None):
         """
         Splits a message into its header, body, and footer components.
 
-        This function processes a multi-line message string and separates it into
-        three parts: the header, the body, and the footer.
         1. The header is the first line of the message. With `single_line` set
            to False (legacy behavior), it is every line up to the first blank
            line, joined with spaces.
-        2. Then, if `has_footer` option is set to 'True', the function identifies
-           the last non-empty line as the footer.
-        3. Finally, the body consists of all lines after the header, excluding the
-           footer, if it exists.
+        2. When the message has trailers, its last paragraph is the trailer
+           block. The footer is the last line of that block.
+        3. The body is everything between the header and the trailer block.
+           Lines of the trailer block that are not trailers stay in the body.
 
         Args:
             message (str): The multi-line message to be split.
-            has_footer (bool): A flag indicating whether the message contains a footer.
             single_line (bool): The header is the first line only.
+            trailers (list): The message's trailers, from parse_trailers().
+                Computed when not given.
 
         Returns:
             tuple: A tuple containing four elements:
                 - header (str): The first line(s) of the commit message.
                 - body (list of str): A list of lines representing the body of the message.
-                - footer (str): The footer line if present.
+                - footer (str): The last trailer line, or "" without trailers.
                 - lines (list of str): A list of all lines in the original message.
 
         """
@@ -420,31 +455,44 @@ class CommitFormat:
         if not lines:
             return "", [], "", lines
 
-        line_cnt = len(lines)
-        footer_start = line_cnt
+        if trailers is None:
+            trailers = self.parse_trailers(message)
+
         header = lines[0]
-
-        i = 1
+        body_start = 1
         if not single_line:
-            while i < len(lines) and lines[i] != "":
-                header += " " + lines[i]
-                i += 1
-        body_start = i
+            while body_start < len(lines) and lines[body_start] != "":
+                header += " " + lines[body_start]
+                body_start += 1
 
-        if has_footer:
-            # Identify the last non-empty line as the potential footer
-            i = line_cnt - 1
-            while i > 0 and not lines[i].strip():
-                i -= 1
-            if i > 0:
-                footer_start = i
+        last = len(lines) - 1
+        while last > 0 and not lines[last].strip():
+            last -= 1
 
-        # Determine the body by excluding the header and footer
-        body = lines[body_start:footer_start] if line_cnt > 1 else []
-        footer = lines[footer_start] if footer_start < line_cnt else ""
+        body = lines[body_start : last + 1]
+        footer = ""
+
+        if trailers and last > 0:
+            # The trailer block is the last paragraph.
+            start = last
+            while start > body_start and lines[start - 1].strip():
+                start -= 1
+            kept = []
+            in_trailer = False
+            for line in lines[start : last + 1]:
+                if TRAILER_LINE.match(line):
+                    in_trailer = True
+                elif in_trailer and line[:1].isspace():
+                    pass  # Continuation of a folded trailer
+                else:
+                    in_trailer = False
+                    kept.append(line)
+            body = lines[body_start:start] + kept
+            footer = lines[last]
 
         self.debug(
-            f"--HEADER--\n{header}\n---BODY---\n{body}\n--FOOTER--\n{footer}\n----------"
+            f"--HEADER--\n{header}\n---BODY---\n{body}\n--FOOTER--\n{footer}\n"
+            f"--TRAILERS--\n{trailers}\n----------"
         )
 
         return header, body, footer, lines
@@ -456,15 +504,9 @@ class CommitFormat:
         errors = 0
         template = self.commit_template
 
-        footer_required = False
-
-        try:
-            footer_required = template["footer"]["pattern"]
-        except KeyError:
-            pass
-
+        trailers = self.parse_trailers(commit_message)
         header, body, footer, *_ = self.split_message(
-            commit_message, footer_required, self.single_line_subject()
+            commit_message, self.single_line_subject(), trailers
         )
 
         # Header checks
@@ -498,23 +540,61 @@ class CommitFormat:
                 errors |= Error.BODY_MISSING
                 self.warning(f"Commit {commit}: commit body is empty")
 
-        # Footer checks
-        if footer_required and footer == "":
-            errors |= Error.FOOTER_MISSING
-            self.warning(f"Commit {commit}: missing required footer section")
+        errors |= self.footer_check(
+            commit, template.get("footer", {}), footer, trailers
+        )
+        return errors
 
-        # Footer line pattern
-        if footer_required and footer != "":
-            try:
-                fpattern = template["footer"]["pattern"]
-                compiled = re.compile(fpattern)
-                if not compiled.match(footer):
-                    errors |= Error.FOOTER_PATTERN_MISMATCH
-                    self.warning(f"Commit {commit}: footer line does not match pattern")
-                    self.info(f"Footer: '{footer}'")
-                    self.info(f"Expected pattern: {fpattern}")
-            except KeyError:
-                pass
+    def footer_check(
+        self, commit: str, rules: dict, footer: str, trailers: list
+    ) -> int:
+        """Check the footer line and the trailers against the [footer] rules."""
+        errors = 0
+
+        # Footer line pattern, applied to the last line of the trailer block
+        if "pattern" in rules:
+            if footer == "":
+                errors |= Error.FOOTER_MISSING
+                self.warning(
+                    f"Commit {commit}: missing required footer section"
+                    " (no trailer block such as 'Signed-off-by: ...')"
+                )
+            elif not re.match(rules["pattern"], footer):
+                errors |= Error.FOOTER_PATTERN_MISMATCH
+                self.warning(f"Commit {commit}: footer line does not match pattern")
+                self.info(f"Footer: '{footer}'")
+                self.info(f"Expected pattern: {rules['pattern']}")
+
+        tokens = [token.lower() for token, _ in trailers]
+
+        required = list(rules.get("required", []))
+        last = rules.get("last")
+        if last and last.lower() not in (r.lower() for r in required):
+            required.append(last)
+        for token in required:
+            if token.lower() not in tokens:
+                errors |= Error.TRAILER_MISSING
+                self.warning(f"Commit {commit}: missing trailer {token}")
+
+        for token in rules.get("forbidden", []):
+            if token.lower() in tokens:
+                errors |= Error.TRAILER_FORBIDDEN
+                self.warning(f"Commit {commit}: forbidden trailer {token}")
+
+        if last and last.lower() in tokens and tokens[-1] != last.lower():
+            errors |= Error.TRAILER_NOT_LAST
+            self.warning(
+                f"Commit {commit}: last trailer must be {last}, found {trailers[-1][0]}"
+            )
+
+        patterns = {k.lower(): v for k, v in rules.get("patterns", {}).items()}
+        for token, value in trailers:
+            pattern = patterns.get(token.lower())
+            if pattern is not None and not re.match(pattern, value):
+                errors |= Error.TRAILER_PATTERN_MISMATCH
+                self.warning(f"Commit {commit}: trailer {token} does not match pattern")
+                self.info(f"Trailer: '{token}: {value}'")
+                self.info(f"Expected pattern: {pattern}")
 
         return errors
 
@@ -551,12 +631,25 @@ def validate_template(template: dict) -> list:
                     f"'{name}' must be a {expected.__name__}, got {value!r}"
                 )
                 continue
+            if expected is list and not all(isinstance(i, str) for i in value):
+                problems.append(f"'{name}' must be a list of strings, got {value!r}")
             if (section, key) in REGEX_KEYS:
-                try:
-                    re.compile(value)
-                except re.error as exc:
-                    problems.append(f"'{name}' is not a valid regex: {exc}")
+                problems += check_regex(name, value)
+            if (section, key) in REGEX_TABLES:
+                for token, pattern in value.items():
+                    problems += check_regex(f"{name}.{token}", pattern)
     return problems
+
+
+def check_regex(name: str, value) -> list:
+    """Return a problem when the value is not a string holding a valid regex."""
+    if not isinstance(value, str):
+        return [f"'{name}' must be a str, got {value!r}"]
+    try:
+        re.compile(value)
+    except re.error as exc:
+        return [f"'{name}' is not a valid regex: {exc}"]
+    return []
 
 
 def ref_exists(ref: str) -> bool:
