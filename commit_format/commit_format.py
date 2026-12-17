@@ -112,34 +112,64 @@ class CommitFormat:
         if self.verbosity:
             print(text)
 
-    def get_current_branch(self) -> str:
-        self.debug("get_current_branch: git rev-parse --abbrev-ref HEAD")
+    def git(self, *args: str) -> str:
+        """Run a git command and return its output. Exit with ERROR if it fails."""
+        self.debug(f"git {' '.join(args)}")
+        try:
+            result = subprocess.run(
+                ["git", *args], capture_output=True, text=True, check=False
+            )
+        except FileNotFoundError:
+            self.error("git not found")
+            sys.exit(ExitCode.ERROR)
+        if result.returncode != 0:
+            self.error(f"git {' '.join(args)} failed: {result.stderr.strip()}")
+            sys.exit(ExitCode.ERROR)
+        return result.stdout
+
+    def ensure_repository(self):
+        """Exit with ERROR when not inside a git work tree."""
         result = subprocess.run(
-            ["git", "rev-parse", "--abbrev-ref", "HEAD"],
+            ["git", "rev-parse", "--is-inside-work-tree"],
             capture_output=True,
             text=True,
             check=False,
         )
-        return result.stdout.strip()
+        if result.returncode != 0:
+            self.error("Not inside an active git repository")
+            sys.exit(ExitCode.ERROR)
+
+    def verify_base(self, base_branch: str):
+        """Exit with ERROR when the base branch does not resolve to a commit."""
+        if ref_exists(base_branch):
+            return
+        message = f"Base branch '{base_branch}' not found."
+        shallow = subprocess.run(
+            ["git", "rev-parse", "--is-shallow-repository"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if shallow.stdout.strip() == "true":
+            message += (
+                " The repository is a shallow clone: fetch the base branch"
+                " (for example 'git fetch origin main') or clone the full history"
+                " ('fetch-depth: 0' with actions/checkout)."
+            )
+        else:
+            message += " Check its name, fetch it, or set it with -b."
+        self.error(message)
+        sys.exit(ExitCode.ERROR)
+
+    def get_current_branch(self) -> str:
+        return self.git("rev-parse", "--abbrev-ref", "HEAD").strip()
 
     def list_unique_commits(self, current_branch, base_branch) -> list:
         if current_branch != base_branch:
-            self.debug(
-                "list_unique_commits: git log --pretty=format:%h "
-                f"{base_branch}..{current_branch}"
-            )
-            result = subprocess.run(
-                [
-                    "git",
-                    "log",
-                    "--pretty=format:%h",
-                    f"{base_branch}..{current_branch}",
-                ],
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-            return result.stdout.split()
+            self.verify_base(base_branch)
+            return self.git(
+                "log", "--pretty=format:%h", f"{base_branch}..{current_branch}"
+            ).split()
 
         self.warning(
             f"Running on base branch {base_branch}. Use option -a to check base branch commits."
@@ -147,22 +177,10 @@ class CommitFormat:
         sys.exit(ExitCode.OK)
 
     def list_all_commits(self) -> list:
-        result = subprocess.run(
-            ["git", "log", "--pretty=format:%h"],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        return result.stdout.split()
+        return self.git("log", "--pretty=format:%h").split()
 
     def get_commit_message(self, commit_sha: str) -> str:
-        result = subprocess.run(
-            ["git", "show", "-s", "--format=%B", commit_sha],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        return result.stdout.strip()
+        return self.git("show", "-s", "--format=%B", commit_sha).strip()
 
     def run_codespell(self, message: str) -> tuple:
         result = subprocess.run(
@@ -430,20 +448,44 @@ class CommitFormat:
         return errors
 
 
-def detect_base_branch() -> str:
-    """Auto-detect the default branch from the remote, fallback to 'main'."""
+def ref_exists(ref: str) -> bool:
+    """Return True when the ref resolves to a commit."""
     try:
         result = subprocess.run(
-            ["git", "symbolic-ref", "refs/remotes/origin/HEAD"],
+            ["git", "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"],
             capture_output=True,
             text=True,
             check=False,
         )
-        if result.returncode == 0:
-            # Output is like "refs/remotes/origin/main"
-            return result.stdout.strip().split("/")[-1]
     except FileNotFoundError:
-        pass
+        return False
+    return result.returncode == 0
+
+
+def detect_base_branch() -> str:
+    """
+    Auto-detect the base branch.
+
+    Use the remote's default branch, as 'origin/<name>', because CI checkouts
+    often have no local copy of it. Otherwise use the first existing branch in
+    a list of usual names, and fall back to 'main'.
+    """
+    try:
+        result = subprocess.run(
+            ["git", "symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    except FileNotFoundError:
+        return "main"
+    ref = result.stdout.strip()
+    if result.returncode == 0 and ref.startswith("refs/remotes/"):
+        # Output is like "refs/remotes/origin/main"
+        return ref.removeprefix("refs/remotes/")
+    for candidate in ("origin/main", "origin/master", "main", "master"):
+        if ref_exists(candidate):
+            return candidate
     return "main"
 
 
@@ -546,10 +588,8 @@ def main():
         sys.exit(ExitCode.ERROR)
 
     error_found = 0
+    commit_format.ensure_repository()
     current_branch = commit_format.get_current_branch()
-    if not current_branch:
-        commit_format.error("Not inside an active git repository")
-        sys.exit(ExitCode.ERROR)
 
     if args.all is True:
         commit_list = commit_format.list_all_commits()
