@@ -367,8 +367,8 @@ class TestOutputFormats:
         result = repo.run("-ns", "--format", "compact")
         assert result.returncode == ExitCode.VIOLATIONS
         assert result.stdout.splitlines() == [
-            f"{repo.sha}:1: line-length: line exceeds 72 chars limit (105)",
-            f"{repo.sha}:2: blank-line-missing: missing blank line after the subject",
+            f"{repo.sha}:1: line-max-length: line exceeds 72 chars limit (105)",
+            f"{repo.sha}:2: blank-line-after-subject: missing blank line after the subject",
             f"{repo.sha}:4: trailer-forbidden: forbidden trailer Co-Authored-By",
         ]
 
@@ -378,14 +378,14 @@ class TestOutputFormats:
         findings = json.loads(result.stdout)
         assert findings[0] == {
             "commit": repo.sha,
-            "rule": "line-length",
+            "rule": "line-max-length",
             "message": "line exceeds 72 chars limit (105)",
             "line": 1,
             "severity": "error",
         }
         assert [f["rule"] for f in findings] == [
-            "line-length",
-            "blank-line-missing",
+            "line-max-length",
+            "blank-line-after-subject",
             "trailer-forbidden",
         ]
 
@@ -412,7 +412,8 @@ class TestOutputFormats:
         git_repo.write("MSG", TOO_LONG + "\n")
         result = git_repo.run("-ns", "--format", "compact", "--file", "MSG")
         assert (
-            result.stdout == "MSG:1: line-length: line exceeds 72 chars limit (105)\n"
+            result.stdout
+            == "MSG:1: line-max-length: line exceeds 72 chars limit (105)\n"
         )
 
     @pytest.mark.skipif(shutil.which("codespell") is None, reason="needs codespell")
@@ -420,8 +421,8 @@ class TestOutputFormats:
         sha = git_repo.commit("fix: a\n\nThe teh word\nand dependancies.")
         result = git_repo.run("--format", "compact")
         assert result.stdout.splitlines() == [
-            f"{sha}:3: spelling-mistakes: teh ==> the",
-            f"{sha}:4: spelling-mistakes: dependancies ==> dependencies",
+            f"{sha}:3: spelling: teh ==> the",
+            f"{sha}:4: spelling: dependancies ==> dependencies",
         ]
 
 
@@ -468,3 +469,102 @@ class TestConfigOption:
         result = git_repo.run("-ns")
         assert "Using config file: .commit-format.toml" in result.stdout
         assert result.returncode == ExitCode.OK
+
+
+V1 = "version = 1\n"
+
+
+class TestConfigV1:
+    def test_rules(self, git_repo):
+        git_repo.write(
+            ".commit-format.toml",
+            V1 + "[rules.subject-pattern]\npattern = '^feat: '\n"
+            "[rules.body-required]\n",
+        )
+        sha = git_repo.commit("fix: no body")
+        result = git_repo.run("-ns", "--format", "compact")
+        assert result.returncode == ExitCode.VIOLATIONS
+        assert result.stdout.splitlines() == [
+            f"{sha}:1: subject-pattern: header does not match required pattern",
+            f"{sha}: body-required: commit body is empty",
+        ]
+
+    def test_warning_does_not_fail(self, git_repo):
+        git_repo.write(
+            ".commit-format.toml", V1 + "[rules.body-required]\nseverity = 'warning'\n"
+        )
+        sha = git_repo.commit("fix: no body")
+        result = git_repo.run("-ns")
+        assert result.returncode == ExitCode.OK
+        assert f"Commit {sha}: commit body is empty (warning)" in result.stdout
+        assert "1/1 commits passed" in result.stdout
+
+    def test_strict_fails_on_warnings(self, git_repo):
+        git_repo.write(
+            ".commit-format.toml", V1 + "[rules.body-required]\nseverity = 'warning'\n"
+        )
+        git_repo.commit("fix: no body")
+        result = git_repo.run("-ns", "--strict", "--format", "json")
+        assert result.returncode == ExitCode.VIOLATIONS
+        assert json.loads(result.stdout)[0]["severity"] == "warning"
+
+    def test_off_disables_a_default_rule(self, git_repo):
+        git_repo.write(
+            ".commit-format.toml",
+            V1 + "[rules.blank-line-after-subject]\nseverity = 'off'\n",
+        )
+        git_repo.commit("fix: a\nbody without blank line")
+        result = git_repo.run("-ns", "--format", "json")
+        assert result.returncode == ExitCode.OK
+        assert json.loads(result.stdout) == []
+
+    def test_line_max_length_from_config(self, git_repo):
+        git_repo.write(
+            ".commit-format.toml", V1 + "[rules.line-max-length]\nmax = 120\n"
+        )
+        git_repo.commit(TOO_LONG)
+        assert git_repo.run("-ns").returncode == ExitCode.OK
+        # The command line has priority over the config.
+        assert git_repo.run("-ns", "-l", "50").returncode == ExitCode.VIOLATIONS
+
+    def test_exempt(self, git_repo):
+        git_repo.write(
+            ".commit-format.toml",
+            V1 + "[rules.body-required]\n[exempt]\nfixup = true\nrevert = true\n",
+        )
+        fixup = git_repo.commit("fixup! fix: a good commit")
+        revert = git_repo.commit('Revert "fix: a good commit"')
+        result = git_repo.run("-ns")
+        assert result.returncode == ExitCode.OK
+        assert f"Commit {fixup} skipped (exempt)" in result.stdout
+        assert f"Commit {revert} skipped (exempt)" in result.stdout
+
+    def test_exempt_merges(self, git_repo):
+        git_repo.write(
+            ".commit-format.toml",
+            V1 + "[rules.body-required]\n[exempt]\nmerges = true\n",
+        )
+        git_repo.commit(GOOD)
+        git_repo.git("switch", "-q", "-c", "side", "main")
+        git_repo.commit("fix: on a side branch\n\nWith a body.")
+        git_repo.git("switch", "-q", "feature")
+        git_repo.git("merge", "-q", "--no-ff", "--no-edit", "side")
+        result = git_repo.run("-ns", "-b", "main")
+        assert result.returncode == ExitCode.OK
+        assert "2/2 commits passed" in result.stdout
+
+    def test_invalid_v1_config(self, git_repo):
+        git_repo.write(".commit-format.toml", V1 + "[rules.subject-patern]\n")
+        git_repo.commit(GOOD)
+        result = git_repo.run("-ns")
+        assert result.returncode == ExitCode.ERROR
+        assert "unknown rule 'subject-patern', did you mean 'subject-pattern'?" in (
+            result.stdout
+        )
+
+    def test_legacy_format_warns(self, git_repo):
+        git_repo.write(".commit-format.toml", "[body]\nrequired = true\n")
+        git_repo.commit(GOOD)
+        result = git_repo.run("-ns")
+        assert result.returncode == ExitCode.OK
+        assert "uses the legacy format" in result.stdout

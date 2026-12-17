@@ -809,6 +809,9 @@ class TestReporters:
         cf.blank_line_check("abc", "fix: a\nbody")
         assert cf.findings == [
             Finding(
-                "abc", "blank-line-missing", "missing blank line after the subject", 2
+                "abc",
+                "blank-line-after-subject",
+                "missing blank line after the subject",
+                2,
             )
         ]

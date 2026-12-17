@@ -51,8 +51,9 @@ Signed-off-by: Jane Doe <jane@example.com>   when made of "Token: value" lines
 
 ### `-l`, `--limit` Line limit check
 
-You can check that every line in the commit message (including the title/header)
-does not exceed a length limit. By default the value is set to `72`.
+Every line of the commit message, the subject included, must not be longer
+than a limit. The default is `72`, or `max` of the `line-max-length` rule in
+the config file. `-l` overrides both.
 
 A limit of '0' `--limit 0` will disable the line limit checker.
 
@@ -84,41 +85,13 @@ commit-format -ns
 ```
 
 Codespell reads the project's own configuration (`.codespellrc`, `setup.cfg`
-or `pyproject.toml`) from the current directory. The `[spelling]` section of
-the config file passes more options to codespell. Paths are relative to the
-config file:
-
-```toml
-[spelling]
-# A codespell configuration file in another location.
-config = ".codespellrc"
-# Built-in dictionaries to use (codespell --builtin).
-builtin = "clear,rare"
-# Extra dictionaries, "typo->fix" per line, used with the built-in ones.
-dictionary = ["words.txt"]
-# Files listing words to ignore, one per line.
-ignore_words = ["ignore.txt"]
-# Words to ignore.
-ignore_words_list = ["crate", "nd"]
-```
-
-### Blank line after the subject
-
-The line after the subject must be empty. This check is always on, with or
-without a config file. Projects that wrap their subjects on purpose can turn
-it off in the config file:
-
-```toml
-[header]
-# The header is every line up to the first blank line, and no blank line
-# is required after the first line.
-single_line = false
-```
+or `pyproject.toml`) from the current directory. The `spelling` rule of the
+config file passes more options to codespell (see [Rules](#rules)).
 
 ### `-c`, `--config` Config file
 
-You can provide a TOML config file to validate the commit
-header, body, footer and trailers.
+You can provide a TOML config file that chooses the rules to check, their
+options and their severity.
 
 Usage:
 
@@ -133,48 +106,43 @@ Without `-c`, `commit-format` looks for `.commit-format.toml`, then
 `.commit-format`, in the current directory, then at the root of the
 repository.
 
-Config schema (TOML):
-
-- `[header]`
-  - `pattern`: Regex that the first line (header) must match.
-  - `single_line`: (true/false, default true) The header is the first line
-    only, and a blank line must follow it. See above.
-- `[body]`
-  - `required`: (true/false) Require the commit to have a body.
-- `[footer]`
-  - `pattern`: Regex that the last line of the trailer block (footer) must
-    match. A message without trailers reports a missing footer.
-  - `required`: List of trailers that must be present.
-  - `forbidden`: List of trailers that must not appear.
-  - `last`: Trailer that must be the last one. It is also required.
-- `[footer.patterns]`
-  - `"<Token>" = regex`: Regex that the value of this trailer must match.
-
-Trailer names are case-insensitive, as in git: `forbidden = ["Co-Authored-By"]`
-also rejects `Co-authored-by:`.
-
 Example `.commit-format.toml`:
 
 ```toml
-[header]
-# Header line regex:
+version = 1
+
+[rules.subject-pattern]
 pattern = '^(feat|fix|ci|doc): .+$'
 
-[body]
-# Require commit to have a body. (i.e. prevent single line commit message).
-required = true
+# No single line commit message.
+[rules.body-required]
 
-[footer]
 # Every commit is signed off, and the sign-off comes last.
-required = ["Signed-off-by"]
-last = "Signed-off-by"
-forbidden = ["Co-Authored-By"]
+[rules.trailer-last]
+trailer = "Signed-off-by"
 
-[footer.patterns]
+[rules.trailer-forbidden]
+trailers = ["Co-Authored-By"]
+
+[rules.trailer-pattern.patterns]
 "Signed-off-by" = '^[^<>]+ <[^@\s<>]+@[^@\s<>]+>$'
 # AI assistance is disclosed as "Agent:model [tools]".
 "Assisted-by" = '^[A-Za-z0-9_.-]+:[A-Za-z0-9_.-]+( \S+)*$'
+
+[rules.line-max-length]
+max = 100
+severity = "warning"
+
+[exempt]
+fixup = true
 ```
+
+The file has three top-level keys:
+
+- `version`: the format version, `1`. It is required.
+- `[rules.<name>]`: one section per rule to enable or configure. A section
+  enables its rule, with the `error` severity unless it says otherwise.
+- `[exempt]`: kinds of commits that are not checked at all.
 
 > **Write regexes as TOML literal strings**, between single quotes: `'...'`,
 > or `'''...'''` when the regex contains a single quote. In a basic string
@@ -182,9 +150,107 @@ forbidden = ["Co-Authored-By"]
 > instead of a word boundary, and `"\d"` is a TOML error. `commit-format` warns
 > about patterns that contain such control characters.
 
-The config file is checked when it loads, before any commit: unknown sections or
-keys, values of the wrong type and regexes that do not compile are reported
-with the name of the key, and the run stops with exit code 2.
+The config file is checked when it loads, before any commit: unknown rules,
+sections or keys, values of the wrong type, missing options and regexes that
+do not compile are reported with the name of the key, and the run stops with
+exit code 2.
+
+#### Rules
+
+Rules marked *on* are checked without a config file. The others are off until
+the config file has a section for them.
+
+- `subject-pattern`: the subject (first line) matches the regex `pattern`.
+- `blank-line-after-subject` (*on*): the line after the subject is empty.
+- `line-max-length` (*on*): no line is longer than `max` (default 72).
+- `url-format` (*on*): a line too long because of a URL has the form
+  `[index] url`.
+- `body-required`: the message has a body.
+- `footer-pattern`: the last line of the trailer block matches the regex
+  `pattern`.
+- `trailer-required`: the trailers listed in `trailers` are present.
+- `trailer-forbidden`: the trailers listed in `trailers` are absent.
+- `trailer-last`: the trailer `trailer` is present, and is the last one.
+- `trailer-pattern`: the value of each trailer of `patterns` matches its
+  regex.
+- `spelling` (*on*): no spelling mistake, checked with codespell. Its options
+  are below.
+
+Options without a default are required when the rule is enabled.
+
+Trailers are read by git, the way `git interpret-trailers` reads them. Trailer
+names are case-insensitive, as in git: `trailers = ["Co-Authored-By"]` also
+rejects `Co-authored-by:`. `patterns` is a table of `"<Token>" = regex`.
+
+A message without trailers fails `footer-pattern`. `url-format` only applies
+to lines that `line-max-length` finds too long.
+
+The `spelling` options are passed to codespell. Paths are relative to the
+config file:
+
+```toml
+[rules.spelling]
+# A codespell configuration file in another location.
+config = ".codespellrc"
+# Built-in dictionaries to use (codespell --builtin).
+builtin = "clear,rare"
+# Extra dictionaries, "typo->fix" per line, used with the built-in ones.
+dictionary = ["words.txt"]
+# Files listing words to ignore, one per line.
+ignore_words = ["ignore.txt"]
+# Words to ignore.
+ignore_words_list = ["crate", "nd"]
+```
+
+#### Severity
+
+Every rule takes a `severity` key:
+
+- `error` (the default): a violation fails the commit.
+- `warning`: a violation is reported, and does not change the exit code.
+  With `--strict`, warnings fail too.
+- `off`: the rule is not checked. Use it to turn off a rule that is on by
+  default:
+
+```toml
+[rules.blank-line-after-subject]
+severity = "off"
+```
+
+Each reported violation names its rule, so a finding points to the section
+that controls it.
+
+#### Exemptions
+
+```toml
+[exempt]
+merges = true   # merge commits, as --no-merges
+fixup = true    # fixup!, squash! and amend! commits
+revert = true   # commits created by git revert
+```
+
+Exempt commits are skipped, and reported as skipped with `-v`.
+
+#### Legacy config format
+
+A config file without `version` uses the format of commit-format 0.2. It
+still works, with a deprecation warning: each key becomes a rule, as below.
+
+| Legacy key | Version 1 |
+| --- | --- |
+| `[header] pattern` | `[rules.subject-pattern] pattern` |
+| `[header] single_line = false` | see below |
+| `[body] required = true` | `[rules.body-required]` |
+| `[footer] pattern` | `[rules.footer-pattern] pattern` |
+| `[footer] required` | `[rules.trailer-required] trailers` |
+| `[footer] forbidden` | `[rules.trailer-forbidden] trailers` |
+| `[footer] last` | `[rules.trailer-last] trailer` |
+| `[footer.patterns]` | `[rules.trailer-pattern.patterns]` |
+| `[spelling]` | `[rules.spelling]` |
+
+`single_line = false` turns `blank-line-after-subject` off, and the subject
+spans the lines up to the first blank line. Version 1 has no equivalent: the
+subject is always the first line.
 
 ## Behavior option
 
@@ -332,6 +398,17 @@ strict config. Option `--no-merges` skips them.
 
 ```sh
 commit-format --no-merges
+```
+
+It is the same as `merges = true` under `[exempt]` in the config file.
+
+### `--strict` Fail on warnings
+
+Violations of rules with the `warning` severity are reported, and do not fail
+the run. With `--strict`, they fail it as errors do.
+
+```sh
+commit-format --strict
 ```
 
 ### `--format` Output format

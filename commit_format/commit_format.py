@@ -2,13 +2,13 @@
 # pylint: disable=C0115
 # pylint: disable=C0116
 # pylint: disable=C0302
+# pylint: disable=R0902
 # pylint: disable=R0904
 # pylint: disable=R0912
 # pylint: disable=R0914
 # pylint: disable=R0915
 
 import argparse
-import difflib
 import json
 import os
 import re
@@ -21,6 +21,11 @@ from dataclasses import asdict, dataclass
 from enum import IntEnum, IntFlag
 from importlib.metadata import PackageNotFoundError, version
 from urllib.parse import urlparse
+
+try:
+    from commit_format import config as cfg
+except ImportError:  # Run as a script: python commit_format/commit_format.py
+    import config as cfg  # type: ignore[no-redef]
 
 
 def get_version() -> str:
@@ -89,9 +94,26 @@ class Error(IntFlag):
     TRAILER_PATTERN_MISMATCH = 0x800
 
 
+# The rule of the catalog (config.RULES) that each kind of violation belongs to.
+ERROR_RULES = {
+    Error.HEADER_PATTERN_MISMATCH: "subject-pattern",
+    Error.BODY_MISSING: "body-required",
+    Error.FOOTER_MISSING: "footer-pattern",
+    Error.FOOTER_PATTERN_MISMATCH: "footer-pattern",
+    Error.SPELLING_MISTAKES: "spelling",
+    Error.LINE_LENGTH: "line-max-length",
+    Error.URL_FORMAT: "url-format",
+    Error.BLANK_LINE_MISSING: "blank-line-after-subject",
+    Error.TRAILER_MISSING: "trailer-required",
+    Error.TRAILER_FORBIDDEN: "trailer-forbidden",
+    Error.TRAILER_NOT_LAST: "trailer-last",
+    Error.TRAILER_PATTERN_MISMATCH: "trailer-pattern",
+}
+
+
 def rule_id(error: Error) -> str:
-    """The rule identifier of a kind of violation, e.g. 'line-length'."""
-    return error.name.lower().replace("_", "-")
+    """The rule of a kind of violation, e.g. 'line-max-length'."""
+    return ERROR_RULES[error]
 
 
 @dataclass
@@ -176,13 +198,17 @@ def contains_url(string: str) -> bool:
 
 
 class CommitFormat:
-    def __init__(self, verbosity=False, limit=72, spelling=True, output_format="text"):
+    def __init__(
+        self, verbosity=False, limit=None, spelling=True, output_format="text"
+    ):
         self.verbosity = verbosity
+        # Line limit from the command line; None uses the config's.
         self.limit = limit
         self.spelling = spelling
         self.output_format = output_format
         self.findings = []
-        self.commit_template = None
+        self.commit_template = None  # The config file, as read
+        self.config = cfg.default_config()  # The config, normalized
         self.template_dir = "."
 
     def machine_output(self) -> bool:
@@ -203,14 +229,32 @@ class CommitFormat:
         else:
             print(paint(YELLOW, text))
 
-    def record(self, commit: str, error: Error, message: str, line=None):
-        """Record a finding without printing it."""
-        self.findings.append(Finding(commit, rule_id(error), message, line))
+    def record(self, commit: str, error: Error, message: str, line=None, rule=None):
+        """Record a finding without printing it. Return it, or None for a rule that is off."""
+        rule = rule or rule_id(error)
+        severity = self.config.severity(rule)
+        if severity == "off":
+            return None
+        finding = Finding(commit, rule, message, line, severity)
+        self.findings.append(finding)
+        return finding
 
-    def report(self, commit: str, error: Error, message: str, line=None, details=()):
+    def report(  # pylint: disable=too-many-arguments
+        self,
+        commit: str,
+        error: Error,
+        message: str,
+        line=None,
+        *,
+        details=(),
+        rule=None,
+    ):
         """Record a finding. In text output, print it with its details."""
-        self.record(commit, error, message, line)
-        self.info(paint(YELLOW, f"Commit {commit}: {message}"))
+        finding = self.record(commit, error, message, line, rule)
+        if finding is None:
+            return
+        suffix = " (warning)" if finding.severity == "warning" else ""
+        self.info(paint(YELLOW, f"Commit {commit}: {message}{suffix}"))
         for detail in details:
             self.info(detail)
 
@@ -337,7 +381,7 @@ class CommitFormat:
 
     def codespell_args(self) -> list:
         """Build codespell options from the [spelling] section of the template."""
-        rules = (self.commit_template or {}).get("spelling", {})
+        rules = self.config.rules["spelling"]
         args = []
         if "config" in rules:
             args += ["--config", self.template_path(rules["config"])]
@@ -439,7 +483,11 @@ class CommitFormat:
                 if contains_url(line):
                     # Check for lines containing URLs.
                     # Comply with expected format for URL: [index] url://...
-                    if is_url(line.split()[-1]) and len(line.split()) == 2:
+                    # With the url-format rule off, such lines are not checked.
+                    url_allowed = not self.config.enabled("url-format")
+                    if url_allowed or (
+                        is_url(line.split()[-1]) and len(line.split()) == 2
+                    ):
                         highlighted_commit_message += line
                         continue
                     url_format_error = True
@@ -508,14 +556,40 @@ class CommitFormat:
         be passed in; otherwise they are computed for this message.
         """
         errors = 0
-        if self.spelling:
+        if self.spelling_enabled():
             errors |= self.spell_check(commit, message, spelling_findings)
-        errors |= self.lines_length(commit, message, self.limit)
-        if self.single_line_subject():
+        if self.config.enabled("line-max-length"):
+            errors |= self.lines_length(commit, message, self.line_limit())
+        if (
+            self.config.enabled("blank-line-after-subject")
+            and self.single_line_subject()
+        ):
             errors |= self.blank_line_check(commit, message)
-        if self.commit_template is not None:
-            errors |= self.template_check(commit, message, trailers)
+        errors |= self.template_check(commit, message, trailers)
         return errors
+
+    def check_and_report(self, commit: str, message: str, strict: bool, **precomputed):
+        """
+        Check one message and print its result. Return True when it fails.
+
+        A message fails on findings with the error severity, or on any finding
+        when strict.
+        """
+        start = len(self.findings)
+        self.check_message(commit, message, **precomputed)
+        failing = [f for f in self.findings[start:] if strict or f.severity == "error"]
+        if not failing:
+            self.info(paint(GREEN, f"Commit {commit} OK"))
+        return bool(failing)
+
+    def spelling_enabled(self) -> bool:
+        return self.spelling and self.config.enabled("spelling")
+
+    def line_limit(self) -> int:
+        """The line limit: from the command line if given, else from the config."""
+        if self.limit is not None:
+            return self.limit
+        return self.config.option("line-max-length", "max")
 
     def read_message_file(self, path: str) -> str:
         """
@@ -544,10 +618,8 @@ class CommitFormat:
         return self.git("stripspace", "--strip-comments", input_text=text).strip()
 
     def single_line_subject(self) -> bool:
-        """The subject is the first line only, unless the template opts out."""
-        if not self.commit_template:
-            return True
-        return self.commit_template.get("header", {}).get("single_line", True)
+        """The subject is the first line only, unless a legacy config opts out."""
+        return not self.config.join_subject
 
     def blank_line_check(self, commit: str, commit_message: str) -> int:
         """The line after the subject must be empty."""
@@ -595,11 +667,27 @@ class CommitFormat:
         self._warn_control_characters(self.commit_template)
         self.template_dir = os.path.dirname(os.path.abspath(template_path))
 
-        problems = validate_template(self.commit_template, self.template_dir)
+        legacy = "version" not in self.commit_template
+        if legacy:
+            problems = validate_template(self.commit_template, self.template_dir)
+        else:
+            problems = cfg.validate(self.commit_template, self.template_dir)
         if problems:
             for problem in problems:
                 self.error(f"Config {template_path}: {problem}")
             sys.exit(ExitCode.ERROR)
+
+        if legacy:
+            v1, join_subject = cfg.legacy_to_v1(self.commit_template)
+            self.config = cfg.normalize(v1)
+            self.config.join_subject = join_subject
+            self.config.legacy = True
+            self.warning(
+                f"Config {template_path} uses the legacy format: add 'version = 1'"
+                " and move its keys to [rules] (see the README)"
+            )
+        else:
+            self.config = cfg.normalize(self.commit_template)
 
     def _warn_control_characters(self, table: dict, section: str = ""):
         """
@@ -728,12 +816,12 @@ class CommitFormat:
         return header, body, footer, lines
 
     def template_check(self, commit: str, commit_message: str, trailers=None) -> int:
-        if not self.commit_template:
+        """Check the subject, body, footer and trailer rules."""
+        config = self.config
+        if not any(config.enabled(rule) for rule in MESSAGE_MODEL_RULES):
             return 0
 
         errors = 0
-        template = self.commit_template
-
         if trailers is None:
             trailers = self.parse_trailers(commit_message)
         # The footer check finds the footer line itself, from the message.
@@ -741,48 +829,27 @@ class CommitFormat:
             commit_message, self.single_line_subject(), trailers
         )
 
-        # Header checks
+        pattern = config.option("subject-pattern", "pattern")
+        if config.enabled("subject-pattern") and not re.match(pattern, header):
+            errors |= Error.HEADER_PATTERN_MISMATCH
+            self.report(
+                commit,
+                Error.HEADER_PATTERN_MISMATCH,
+                "header does not match required pattern",
+                line=1,
+                details=[f"Header: '{header}'", f"Expected pattern: {pattern}"],
+            )
 
-        try:
-            pattern = template["header"]["pattern"]
-            if not re.match(pattern, header):
-                errors |= Error.HEADER_PATTERN_MISMATCH
-                self.report(
-                    commit,
-                    Error.HEADER_PATTERN_MISMATCH,
-                    "header does not match required pattern",
-                    line=1,
-                    details=[f"Header: '{header}'", f"Expected pattern: {pattern}"],
-                )
-        except KeyError:
-            pass
+        if config.enabled("body-required") and not any(line.strip() for line in body):
+            errors |= Error.BODY_MISSING
+            self.report(commit, Error.BODY_MISSING, "commit body is empty")
 
-        # Body check
-        body_required = False
-        try:
-            body_required = template["body"]["allow_empty"]
-            body_required = not body_required
-        except KeyError:
-            pass
-
-        try:
-            body_required = template["body"]["required"]
-        except KeyError:
-            pass
-
-        if body_required:
-            body_has_content = any(line.strip() != "" for line in body)
-            if not body_has_content:
-                errors |= Error.BODY_MISSING
-                self.report(commit, Error.BODY_MISSING, "commit body is empty")
-
-        errors |= self.footer_check(
-            commit, template.get("footer", {}), commit_message, trailers
-        )
+        errors |= self.footer_check(commit, commit_message, trailers)
         return errors
 
-    def footer_check(self, commit: str, rules: dict, message: str, trailers: list):
-        """Check the footer line and the trailers against the [footer] rules."""
+    def footer_check(self, commit: str, message: str, trailers: list):
+        """Check the footer line and the trailers against the trailer rules."""
+        config = self.config
         errors = 0
         lines = message.splitlines()
 
@@ -793,7 +860,8 @@ class CommitFormat:
         footer = lines[last] if trailers and last > 0 else ""
 
         # Footer line pattern, applied to the last line of the trailer block
-        if "pattern" in rules:
+        if config.enabled("footer-pattern"):
+            footer_pattern = config.option("footer-pattern", "pattern")
             if footer == "":
                 errors |= Error.FOOTER_MISSING
                 self.report(
@@ -802,7 +870,7 @@ class CommitFormat:
                     "missing required footer section"
                     " (no trailer block such as 'Signed-off-by: ...')",
                 )
-            elif not re.match(rules["pattern"], footer):
+            elif not re.match(footer_pattern, footer):
                 errors |= Error.FOOTER_PATTERN_MISMATCH
                 self.report(
                     commit,
@@ -811,22 +879,34 @@ class CommitFormat:
                     line=last + 1,
                     details=[
                         f"Footer: '{footer}'",
-                        f"Expected pattern: {rules['pattern']}",
+                        f"Expected pattern: {footer_pattern}",
                     ],
                 )
 
         tokens = [token.lower() for token, _ in trailers]
 
-        required = list(rules.get("required", []))
-        last_token = rules.get("last")
-        if last_token and last_token.lower() not in (r.lower() for r in required):
-            required.append(last_token)
-        for token in required:
+        required = []
+        if config.enabled("trailer-required"):
+            required = [
+                (t, "trailer-required")
+                for t in config.option("trailer-required", "trailers")
+            ]
+        last_token = None
+        if config.enabled("trailer-last"):
+            last_token = config.option("trailer-last", "trailer")
+            if last_token.lower() not in (t.lower() for t, _ in required):
+                required.append((last_token, "trailer-last"))
+        for token, rule in required:
             if token.lower() not in tokens:
                 errors |= Error.TRAILER_MISSING
-                self.report(commit, Error.TRAILER_MISSING, f"missing trailer {token}")
+                self.report(
+                    commit, Error.TRAILER_MISSING, f"missing trailer {token}", rule=rule
+                )
 
-        for token in rules.get("forbidden", []):
+        forbidden = []
+        if config.enabled("trailer-forbidden"):
+            forbidden = config.option("trailer-forbidden", "trailers")
+        for token in forbidden:
             if token.lower() in tokens:
                 errors |= Error.TRAILER_FORBIDDEN
                 self.report(
@@ -849,7 +929,12 @@ class CommitFormat:
                 line=trailer_line(lines, trailers[-1][0]),
             )
 
-        patterns = {k.lower(): v for k, v in rules.get("patterns", {}).items()}
+        patterns = {}
+        if config.enabled("trailer-pattern"):
+            patterns = {
+                k.lower(): v
+                for k, v in config.option("trailer-pattern", "patterns").items()
+            }
         for token, value in trailers:
             pattern = patterns.get(token.lower())
             if pattern is not None and not re.match(pattern, value):
@@ -866,6 +951,18 @@ class CommitFormat:
                 )
 
         return errors
+
+
+# Rules that need the message split into subject, body and trailers.
+MESSAGE_MODEL_RULES = (
+    "subject-pattern",
+    "body-required",
+    "footer-pattern",
+    "trailer-required",
+    "trailer-forbidden",
+    "trailer-last",
+    "trailer-pattern",
+)
 
 
 def trailer_line(lines: list, token: str) -> int | None:
@@ -931,12 +1028,7 @@ def validate_template(template: dict, base_dir: str = ".") -> list:
     """
     problems = []
 
-    def unknown(kind: str, shown: str, name: str, known) -> str:
-        message = f"unknown {kind} {shown}"
-        close = difflib.get_close_matches(name, known, n=1)
-        if close:
-            message += f", did you mean '{close[0]}'?"
-        return message
+    unknown = cfg.unknown
 
     for section, table in template.items():
         if section not in TEMPLATE_SCHEMA:
@@ -975,15 +1067,7 @@ def validate_template(template: dict, base_dir: str = ".") -> list:
     return problems
 
 
-def check_regex(name: str, value) -> list:
-    """Return a problem when the value is not a string holding a valid regex."""
-    if not isinstance(value, str):
-        return [f"'{name}' must be a str, got {value!r}"]
-    try:
-        re.compile(value)
-    except re.error as exc:
-        return [f"'{name}' is not a valid regex: {exc}"]
-    return []
+check_regex = cfg.check_regex
 
 
 def highlight_findings(message: str, findings: list) -> str:
@@ -1125,8 +1209,9 @@ def main():
         "-l",
         "--limit",
         type=int,
-        default=72,
-        help="commit lines maximum length. Default: '72' ('0' => no line limit)",
+        default=None,
+        help="commit lines maximum length ('0' => no line limit). "
+        "Default: rules.line-max-length in the config, or 72",
     )
     parser.add_argument(
         "-c",
@@ -1176,6 +1261,11 @@ def main():
         "--no-merges",
         action="store_true",
         help="skip merge commits",
+    )
+    parser.add_argument(
+        "--strict",
+        action="store_true",
+        help="fail on warnings too, not only on errors",
     )
     parser.add_argument(
         "--format",
@@ -1230,24 +1320,27 @@ def main():
     if args.file:
         label = "message" if args.file == "-" else os.path.basename(args.file)
         message = commit_format.read_message_file(args.file)
-        errors = commit_format.check_message(label, message)
-        if not errors:
-            commit_format.info(paint(GREEN, f"Commit {label} OK"))
+        failed = False
+        if cfg.is_exempt(commit_format.config, message.split("\n", 1)[0]):
+            commit_format.info(f"Commit {label} skipped (exempt)")
+        else:
+            failed = commit_format.check_and_report(label, message, args.strict)
         warn_deprecated(commit_format)
-        finish(commit_format, ExitCode.VIOLATIONS if errors else ExitCode.OK)
+        finish(commit_format, ExitCode.VIOLATIONS if failed else ExitCode.OK)
 
-    error_found = 0
+    error_found = False
     commit_format.ensure_repository()
     current_branch = commit_format.get_current_branch()
     if args.head:
         commit_format.verify_ref(args.head, "Head")
         current_branch = args.head
 
+    no_merges = args.no_merges or commit_format.config.exempt["merges"]
     if args.all is True:
-        commit_list = commit_format.list_all_commits(args.no_merges)
+        commit_list = commit_format.list_all_commits(no_merges)
     else:
         commit_list = commit_format.list_unique_commits(
-            current_branch, args.base, args.no_merges
+            current_branch, args.base, no_merges
         )
 
     if commit_list is None:
@@ -1268,8 +1361,13 @@ def main():
 
     pass_count = 0
 
+    exempt = [c for c in commit_list if cfg.is_exempt(commit_format.config, c[1])]
+    for commit, _, _ in exempt:
+        commit_format.info(f"Commit {commit} skipped (exempt)")
+    commit_list = [c for c in commit_list if c not in exempt]
+
     spelling_findings = [None] * len(commit_list)
-    if not args.no_spelling:
+    if commit_format.spelling_enabled():
         spelling_findings = commit_format.run_codespell_many(
             [message for _, message, _ in commit_list]
         )
@@ -1277,14 +1375,17 @@ def main():
     for (commit, commit_message, trailers), findings in zip(
         commit_list, spelling_findings, strict=True
     ):
-        error_on_commit = commit_format.check_message(
-            commit, commit_message, trailers=trailers, spelling_findings=findings
+        failed = commit_format.check_and_report(
+            commit,
+            commit_message,
+            args.strict,
+            trailers=trailers,
+            spelling_findings=findings,
         )
-        if not error_on_commit:
-            commit_format.info(paint(GREEN, f"Commit {commit} OK"))
-            pass_count += 1
+        if failed:
+            error_found = True
         else:
-            error_found |= error_on_commit
+            pass_count += 1
 
     # Summary
     commit_format.info(
