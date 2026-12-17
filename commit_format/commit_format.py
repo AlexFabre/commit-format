@@ -13,7 +13,7 @@ import shutil
 import subprocess
 import sys
 import tomllib
-from enum import IntFlag
+from enum import IntEnum, IntFlag
 from importlib.metadata import PackageNotFoundError, version
 from urllib.parse import urlparse
 
@@ -33,8 +33,16 @@ BLUE = "\033[94m"
 RESET = "\033[0m"
 
 
+class ExitCode(IntEnum):
+    """Process exit codes."""
+
+    OK = 0  # All checked commits pass, or there is nothing to check
+    VIOLATIONS = 1  # At least one commit breaks a rule
+    ERROR = 2  # Usage, config or git error: the check could not run
+
+
 class Error(IntFlag):
-    """Error codes for commit format validation (bitmask flags)."""
+    """Kinds of rule violations found in a commit (internal, not exit codes)."""
 
     HEADER_PATTERN_MISMATCH = 0x01
     BODY_MISSING = 0x02
@@ -136,7 +144,7 @@ class CommitFormat:
         self.warning(
             f"Running on base branch {base_branch}. Use option -a to check base branch commits."
         )
-        sys.exit(0)
+        sys.exit(ExitCode.OK)
 
     def list_all_commits(self) -> list:
         result = subprocess.run(
@@ -275,7 +283,7 @@ class CommitFormat:
                 raise
         else:
             self.error(f"Template file not found or unreadable: {template_path}")
-            sys.exit(2)
+            sys.exit(ExitCode.ERROR)
 
     def _normalize_template(self, template_text: str) -> str:
         """
@@ -470,7 +478,10 @@ def find_config_file() -> str | None:
 
 def main():
     parser = argparse.ArgumentParser(
-        description="Perform various checks on commit messages."
+        description="Perform various checks on commit messages.",
+        epilog="exit codes: 0 all commits pass (or nothing to check), "
+        "1 at least one commit has a violation, "
+        "2 usage, config or git error",
     )
     parser.add_argument(
         "-V", "--version", action="version", version=f"%(prog)s {get_version()}"
@@ -532,13 +543,13 @@ def main():
         commit_format.error(
             "codespell not found. Install it or use -ns to skip spelling checks"
         )
-        sys.exit(1)
+        sys.exit(ExitCode.ERROR)
 
     error_found = 0
     current_branch = commit_format.get_current_branch()
     if not current_branch:
         commit_format.error("Not inside an active git repository")
-        sys.exit(1)
+        sys.exit(ExitCode.ERROR)
 
     if args.all is True:
         commit_list = commit_format.list_all_commits()
@@ -550,7 +561,7 @@ def main():
             f"{YELLOW}Warn:{RESET} branch {GREEN}{current_branch}{RESET} "
             f"has no diff commit with base branch {GREEN}{args.base}{RESET}"
         )
-        sys.exit(0)
+        sys.exit(ExitCode.OK)
 
     commit_format.debug(
         f"Checking {GREEN}{len(commit_list)}{RESET} "
@@ -591,7 +602,7 @@ def main():
             "Template option 'Body::allow_empty' is deprecated. Use 'Body::required' instead"
         )
 
-    sys.exit(error_found)
+    sys.exit(ExitCode.VIOLATIONS if error_found else ExitCode.OK)
 
 
 if __name__ == "__main__":
