@@ -198,11 +198,14 @@ class CommitFormat:
     def get_current_branch(self) -> str:
         return self.git("rev-parse", "--abbrev-ref", "HEAD").strip()
 
-    def list_unique_commits(self, current_branch, base_branch) -> list:
+    def list_unique_commits(self, current_branch, base_branch, no_merges=False) -> list:
         if current_branch != base_branch:
             self.verify_base(base_branch)
             return self.git(
-                "log", "--pretty=format:%h", f"{base_branch}..{current_branch}"
+                "log",
+                "--pretty=format:%h",
+                *(["--no-merges"] if no_merges else []),
+                f"{base_branch}..{current_branch}",
             ).split()
 
         self.warning(
@@ -210,8 +213,10 @@ class CommitFormat:
         )
         sys.exit(ExitCode.OK)
 
-    def list_all_commits(self) -> list:
-        return self.git("log", "--pretty=format:%h").split()
+    def list_all_commits(self, no_merges=False) -> list:
+        return self.git(
+            "log", "--pretty=format:%h", *(["--no-merges"] if no_merges else [])
+        ).split()
 
     def get_commit_message(self, commit_sha: str) -> str:
         return self.git("show", "-s", "--format=%B", commit_sha).strip()
@@ -768,6 +773,11 @@ def main():
         help="check all commits (including base branch commits)",
     )
     parser.add_argument(
+        "--no-merges",
+        action="store_true",
+        help="skip merge commits",
+    )
+    parser.add_argument(
         "-v", "--verbosity", action="store_true", help="increase output verbosity"
     )
     args = parser.parse_args()
@@ -796,9 +806,11 @@ def main():
     current_branch = commit_format.get_current_branch()
 
     if args.all is True:
-        commit_list = commit_format.list_all_commits()
+        commit_list = commit_format.list_all_commits(args.no_merges)
     else:
-        commit_list = commit_format.list_unique_commits(current_branch, args.base)
+        commit_list = commit_format.list_unique_commits(
+            current_branch, args.base, args.no_merges
+        )
 
     if not commit_list:
         commit_format.info(

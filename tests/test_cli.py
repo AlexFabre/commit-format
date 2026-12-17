@@ -3,6 +3,8 @@
 # pylint: disable=C0116
 # pylint: disable=R0903
 
+import pytest
+
 from commit_format.commit_format import ExitCode
 
 GOOD = "fix: a good commit\n\nWith a body explaining it."
@@ -133,4 +135,32 @@ class TestBlankLine:
         git_repo.write(".commit-format.toml", "[header]\nsingle_line = false\n")
         git_repo.commit("fix: a\nbody\n\nmore")
         result = git_repo.run("-ns")
+        assert result.returncode == ExitCode.OK
+
+
+class TestNoMerges:
+    @pytest.fixture
+    def repo_with_merge(self, git_repo):
+        git_repo.write(".commit-format.toml", "[body]\nrequired = true\n")
+        git_repo.commit(GOOD)
+        git_repo.git("switch", "-q", "-c", "side", "main")
+        # A different message, or both empty commits would get the same hash.
+        git_repo.commit("fix: another good commit\n\nOn a side branch.")
+        git_repo.git("switch", "-q", "feature")
+        # A merge commit with git's default message: no body.
+        git_repo.git("merge", "-q", "--no-ff", "--no-edit", "side")
+        return git_repo
+
+    def test_merge_commits_are_checked_by_default(self, repo_with_merge):
+        result = repo_with_merge.run("-ns", "-b", "main")
+        assert result.returncode == ExitCode.VIOLATIONS
+        assert "2/3 commits passed" in result.stdout
+
+    def test_no_merges(self, repo_with_merge):
+        result = repo_with_merge.run("-ns", "-b", "main", "--no-merges")
+        assert result.returncode == ExitCode.OK
+        assert "2/2 commits passed" in result.stdout
+
+    def test_no_merges_with_all(self, repo_with_merge):
+        result = repo_with_merge.run("-ns", "-a", "--no-merges")
         assert result.returncode == ExitCode.OK
