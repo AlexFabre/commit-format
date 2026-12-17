@@ -187,7 +187,7 @@ class TestColorOutput:
         git_repo.commit("fix: a\n\nThe dependancies are updated.")
         result = git_repo.run()
         assert result.returncode == ExitCode.VIOLATIONS
-        assert "dependancies ==> dependencies" in result.stdout
+        assert "line 3: dependancies ==> dependencies" in result.stdout
         assert "\x1b[" not in result.stdout
 
 
