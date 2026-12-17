@@ -3,6 +3,8 @@
 # pylint: disable=C0116
 # pylint: disable=R0903
 
+import shutil
+
 import pytest
 
 from commit_format.commit_format import ExitCode
@@ -164,3 +166,24 @@ class TestNoMerges:
     def test_no_merges_with_all(self, repo_with_merge):
         result = repo_with_merge.run("-ns", "-a", "--no-merges")
         assert result.returncode == ExitCode.OK
+
+
+class TestColorOutput:
+    def test_no_escape_codes_when_piped(self, git_repo):
+        git_repo.commit(GOOD)
+        git_repo.commit(TOO_LONG)
+        result = git_repo.run("-ns")
+        assert "\x1b[" not in result.stdout
+
+    def test_color_always(self, git_repo):
+        git_repo.commit(GOOD)
+        result = git_repo.run("-ns", "--color", "always")
+        assert "\x1b[" in result.stdout
+
+    @pytest.mark.skipif(shutil.which("codespell") is None, reason="needs codespell")
+    def test_no_escape_codes_in_spelling_report(self, git_repo):
+        git_repo.commit("fix: a\n\nThe dependancies are updated.")
+        result = git_repo.run()
+        assert result.returncode == ExitCode.VIOLATIONS
+        assert "dependancies ==> dependencies" in result.stdout
+        assert "\x1b[" not in result.stdout
