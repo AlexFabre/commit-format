@@ -54,3 +54,49 @@ class TestExitCodes:
     def test_usage_error(self, git_repo):
         result = git_repo.run("--unknown-option")
         assert result.returncode == ExitCode.ERROR
+
+
+def add_origin(repo, tmp_path_factory):
+    """Give the repository an 'origin' remote holding main, and drop local main."""
+    bare = tmp_path_factory.mktemp("origin") / "origin.git"
+    repo.git("init", "-q", "--bare", "-b", "main", str(bare))
+    repo.git("remote", "add", "origin", str(bare))
+    repo.git("push", "-q", "origin", "main")
+    repo.git("remote", "set-head", "origin", "main")
+    repo.git("branch", "-q", "-D", "main")
+    return bare
+
+
+class TestBaseBranch:
+    def test_unknown_base_is_an_error(self, git_repo):
+        git_repo.commit(GOOD)
+        result = git_repo.run("-ns", "-b", "does-not-exist")
+        assert result.returncode == ExitCode.ERROR
+        assert "Base branch 'does-not-exist' not found" in result.stdout
+
+    def test_detects_remote_default_branch(self, git_repo, tmp_path_factory):
+        add_origin(git_repo, tmp_path_factory)
+        git_repo.commit(TOO_LONG)
+        result = git_repo.run("-ns", "-v")
+        assert "Default 'origin/main'" in git_repo.run("--help").stdout
+        assert result.returncode == ExitCode.VIOLATIONS
+
+    def test_detects_origin_main_without_origin_head(self, git_repo, tmp_path_factory):
+        add_origin(git_repo, tmp_path_factory)
+        git_repo.git("remote", "set-head", "origin", "--delete")
+        git_repo.commit(GOOD)
+        result = git_repo.run("-ns")
+        assert result.returncode == ExitCode.OK
+        assert "1/1 commits passed" in result.stdout
+
+    def test_shallow_clone_hint(self, git_repo, tmp_path_factory):
+        bare = add_origin(git_repo, tmp_path_factory)
+        git_repo.git("push", "-q", "origin", "feature")
+        clone = tmp_path_factory.mktemp("clone") / "repo"
+        git_repo.git(
+            "clone", "-q", "--depth", "1", "-b", "feature", f"file://{bare}", str(clone)
+        )
+        git_repo.path = clone
+        result = git_repo.run("-ns", "-b", "origin/main")
+        assert result.returncode == ExitCode.ERROR
+        assert "shallow clone" in result.stdout
