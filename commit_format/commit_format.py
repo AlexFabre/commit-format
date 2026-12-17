@@ -128,7 +128,7 @@ TEMPLATE_SCHEMA = {
     },
 }
 
-# Keys whose value is a path (or a list of paths), relative to the template file.
+# Keys whose value is a path (or a list of paths), relative to the config file.
 PATH_KEYS = {
     ("spelling", "config"),
     ("spelling", "dictionary"),
@@ -355,7 +355,7 @@ class CommitFormat:
         return args
 
     def template_path(self, path: str) -> str:
-        """Resolve a path of the template, relative to the template file."""
+        """Resolve a path of the config, relative to the config file."""
         return os.path.join(self.template_dir, path)
 
     def run_codespell(self, message: str) -> list:
@@ -565,14 +565,14 @@ class CommitFormat:
 
     def load_template(self, template_path: str):
         if not os.path.isfile(template_path):
-            self.error(f"Template file not found or unreadable: {template_path}")
+            self.error(f"Config file not found or unreadable: {template_path}")
             sys.exit(ExitCode.ERROR)
 
         try:
             with open(template_path, encoding="utf-8") as f:
                 text = f.read()
         except (OSError, UnicodeDecodeError) as exc:
-            self.error(f"Template file cannot be read: {template_path}: {exc}")
+            self.error(f"Config file cannot be read: {template_path}: {exc}")
             sys.exit(ExitCode.ERROR)
 
         try:
@@ -583,7 +583,7 @@ class CommitFormat:
             try:
                 self.commit_template = tomllib.loads(self._normalize_template(text))
             except tomllib.TOMLDecodeError as exc:
-                message = f"Template file is not valid TOML: {template_path}: {exc}"
+                message = f"Config file is not valid TOML: {template_path}: {exc}"
                 if "\\" in str(exc):
                     message += (
                         ". Write regex patterns as TOML literal strings"
@@ -598,7 +598,7 @@ class CommitFormat:
         problems = validate_template(self.commit_template, self.template_dir)
         if problems:
             for problem in problems:
-                self.error(f"Template {template_path}: {problem}")
+                self.error(f"Config {template_path}: {problem}")
             sys.exit(ExitCode.ERROR)
 
     def _warn_control_characters(self, table: dict, section: str = ""):
@@ -618,7 +618,7 @@ class CommitFormat:
                 if found:
                     shown = ", ".join(repr(c) for c in found)
                     self.warning(
-                        f"Template '{name}' contains control characters ({shown}):"
+                        f"Config '{name}' contains control characters ({shown}):"
                         " a regex escape such as \\b was probably lost. Write it as"
                         " a TOML literal string: '...'"
                     )
@@ -927,7 +927,7 @@ def validate_template(template: dict, base_dir: str = ".") -> list:
     """
     Return a list of problems in a loaded template: unknown keys, bad values.
 
-    Paths are checked relative to base_dir, the directory of the template file.
+    Paths are checked relative to base_dir, the directory of the config file.
     """
     problems = []
 
@@ -1078,7 +1078,7 @@ def detect_base_branch() -> str:
 
 def find_config_file() -> str | None:
     """Auto-discover config file in current directory or git root."""
-    candidates = [".commit-format", ".commit-format.toml"]
+    candidates = [".commit-format.toml", ".commit-format"]
 
     # Check current directory first
     for candidate in candidates:
@@ -1129,12 +1129,19 @@ def main():
         help="commit lines maximum length. Default: '72' ('0' => no line limit)",
     )
     parser.add_argument(
+        "-c",
+        "--config",
+        type=str,
+        default=None,
+        help="path to the config file. Default: .commit-format.toml or "
+        ".commit-format, in the current directory or at the repository root",
+    )
+    parser.add_argument(
         "-t",
         "--template",
         type=str,
         default=None,
-        help="path to a commit-format template file to validate header/body/footer "
-        "commit message structure",
+        help="deprecated, use -c/--config",
     )
     default_base = detect_base_branch()
     parser.add_argument(
@@ -1198,7 +1205,12 @@ def main():
         output_format=args.format,
     )
 
-    template_path = args.template
+    template_path = args.config
+    if args.template:
+        commit_format.warning(
+            "Option -t/--template is deprecated, use -c/--config instead"
+        )
+        template_path = template_path or args.template
     if not template_path:
         template_path = find_config_file()
         if template_path:
@@ -1300,7 +1312,7 @@ def warn_deprecated(commit_format: CommitFormat):
         and "allow_empty" in commit_format.commit_template.get("body", {})
     ):
         commit_format.warning(
-            "Template option 'Body::allow_empty' is deprecated. Use 'Body::required' instead"
+            "Config option 'body.allow_empty' is deprecated. Use 'body.required' instead"
         )
 
 

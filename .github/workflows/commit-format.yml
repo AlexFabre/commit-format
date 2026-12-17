@@ -17,4 +17,4 @@ jobs:
       # Run this repository's own action, from the checked-out code.
       - uses: ./
         with:
-          args: -t .commit-format.toml
+          args: -c .commit-format.toml

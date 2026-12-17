@@ -10,7 +10,7 @@ Primarily designed to check for spelling mistakes in commit messages,
 - Check that each message lines do not exceed a length limit.
 - Check for spelling mistakes in commit messages.
 - Check that the subject is followed by a blank line.
-- Check commit header/body/footer and trailers against a defined template.
+- Check commit header/body/footer and trailers against a config file.
 
 ## Installation
 
@@ -85,8 +85,8 @@ commit-format -ns
 
 Codespell reads the project's own configuration (`.codespellrc`, `setup.cfg`
 or `pyproject.toml`) from the current directory. The `[spelling]` section of
-the template passes more options to codespell. Paths are relative to the
-template file:
+the config file passes more options to codespell. Paths are relative to the
+config file:
 
 ```toml
 [spelling]
@@ -105,8 +105,8 @@ ignore_words_list = ["crate", "nd"]
 ### Blank line after the subject
 
 The line after the subject must be empty. This check is always on, with or
-without a template. Projects that wrap their subjects on purpose can turn it
-off in the template:
+without a config file. Projects that wrap their subjects on purpose can turn
+it off in the config file:
 
 ```toml
 [header]
@@ -115,22 +115,25 @@ off in the template:
 single_line = false
 ```
 
-### `-t`, `--template` Template compliance
+### `-c`, `--config` Config file
 
-You can provide a configuration TOML file template to validate the commit
+You can provide a TOML config file to validate the commit
 header, body, footer and trailers.
 
 Usage:
 
 ```sh
-commit-format -t /path/to/.commit-format.toml
+commit-format -c /path/to/.commit-format.toml
 ```
 
-Without `-t`, `commit-format` looks for `.commit-format` or
-`.commit-format.toml` in the current directory, then at the root of the
+`-t`, `--template` is the former name of this option. It still works, with a
+deprecation warning.
+
+Without `-c`, `commit-format` looks for `.commit-format.toml`, then
+`.commit-format`, in the current directory, then at the root of the
 repository.
 
-Template schema (TOML):
+Config schema (TOML):
 
 - `[header]`
   - `pattern`: Regex that the first line (header) must match.
@@ -179,7 +182,7 @@ forbidden = ["Co-Authored-By"]
 > instead of a word boundary, and `"\d"` is a TOML error. `commit-format` warns
 > about patterns that contain such control characters.
 
-The template is checked when it loads, before any commit: unknown sections or
+The config file is checked when it loads, before any commit: unknown sections or
 keys, values of the wrong type and regexes that do not compile are reported
 with the name of the key, and the run stops with exit code 2.
 
@@ -325,7 +328,7 @@ the commits of `A..B`.
 
 Merge commits are checked by default. A merge such as
 `Merge branch 'main' into feature` has no body and no sign-off, so it fails a
-strict template. Option `--no-merges` skips them.
+strict config. Option `--no-merges` skips them.
 
 ```sh
 commit-format --no-merges
