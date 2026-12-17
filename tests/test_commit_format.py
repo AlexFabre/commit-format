@@ -12,6 +12,7 @@ from commit_format.commit_format import (
     find_config_file,
     get_version,
     is_url,
+    validate_template,
 )
 
 
@@ -355,3 +356,54 @@ class TestGetVersion:
         result = get_version()
         assert isinstance(result, str)
         assert len(result) > 0
+
+
+class TestValidateTemplate:
+    def test_valid_template(self):
+        template = {
+            "header": {"pattern": "^fix: "},
+            "body": {"required": True},
+            "footer": {"pattern": "^Signed-off-by: "},
+        }
+        assert not validate_template(template)
+
+    def test_unknown_key_suggests_closest(self):
+        problems = validate_template({"body": {"requird": True}})
+        assert problems == ["unknown key 'body.requird', did you mean 'required'?"]
+
+    def test_unknown_key_without_suggestion(self):
+        problems = validate_template({"header": {"blank_line_after_header": True}})
+        assert problems == ["unknown key 'header.blank_line_after_header'"]
+
+    def test_unknown_section(self):
+        problems = validate_template({"headr": {"pattern": "x"}})
+        assert problems == ["unknown section [headr], did you mean 'header'?"]
+
+    def test_wrong_type(self):
+        problems = validate_template({"body": {"required": "yes"}})
+        assert problems == ["'body.required' must be a bool, got 'yes'"]
+
+    def test_section_must_be_a_table(self):
+        assert validate_template({"header": "x"}) == [
+            "'header' must be a section: [header]"
+        ]
+
+    def test_invalid_regex(self):
+        problems = validate_template({"footer": {"pattern": "^(Signed-off-by: "}})
+        assert len(problems) == 1
+        assert problems[0].startswith("'footer.pattern' is not a valid regex:")
+
+    def test_all_problems_reported(self):
+        problems = validate_template(
+            {"header": {"pattern": "("}, "body": {"requird": True}}
+        )
+        assert len(problems) == 2
+
+    def test_load_template_exits_on_problems(self, tmp_path, capsys):
+        cf = CommitFormat()
+        template_file = tmp_path / ".commit-format"
+        template_file.write_text("[header]\npattern = '('\n")
+        with pytest.raises(SystemExit) as exc_info:
+            cf.load_template(str(template_file))
+        assert exc_info.value.code == 2
+        assert "'header.pattern' is not a valid regex" in capsys.readouterr().out

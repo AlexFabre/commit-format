@@ -6,6 +6,7 @@
 # pylint: disable=R0915
 
 import argparse
+import difflib
 import json
 import os
 import re
@@ -51,6 +52,17 @@ class Error(IntFlag):
     SPELLING_MISTAKES = 0x10
     LINE_LENGTH = 0x20
     URL_FORMAT = 0x40
+
+
+# Known template keys and their expected types, by section.
+TEMPLATE_SCHEMA = {
+    "header": {"pattern": str},
+    "body": {"required": bool, "allow_empty": bool},
+    "footer": {"pattern": str},
+}
+
+# Keys whose value is a regular expression.
+REGEX_KEYS = {("header", "pattern"), ("footer", "pattern")}
 
 
 def is_url(url: str) -> bool:
@@ -312,6 +324,12 @@ class CommitFormat:
 
         self._warn_control_characters(self.commit_template)
 
+        problems = validate_template(self.commit_template)
+        if problems:
+            for problem in problems:
+                self.error(f"Template {template_path}: {problem}")
+            sys.exit(ExitCode.ERROR)
+
     def _warn_control_characters(self, table: dict, section: str = ""):
         """
         Warn about strings that contain control characters.
@@ -477,6 +495,46 @@ class CommitFormat:
                 pass
 
         return errors
+
+
+def validate_template(template: dict) -> list:
+    """Return a list of problems in a loaded template: unknown keys, bad values."""
+    problems = []
+
+    def unknown(kind: str, shown: str, name: str, known) -> str:
+        message = f"unknown {kind} {shown}"
+        close = difflib.get_close_matches(name, known, n=1)
+        if close:
+            message += f", did you mean '{close[0]}'?"
+        return message
+
+    for section, table in template.items():
+        if section not in TEMPLATE_SCHEMA:
+            problems.append(
+                unknown("section", f"[{section}]", section, TEMPLATE_SCHEMA)
+            )
+            continue
+        if not isinstance(table, dict):
+            problems.append(f"'{section}' must be a section: [{section}]")
+            continue
+        schema = TEMPLATE_SCHEMA[section]
+        for key, value in table.items():
+            name = f"{section}.{key}"
+            if key not in schema:
+                problems.append(unknown("key", f"'{name}'", key, schema))
+                continue
+            expected = schema[key]
+            if not isinstance(value, expected):
+                problems.append(
+                    f"'{name}' must be a {expected.__name__}, got {value!r}"
+                )
+                continue
+            if (section, key) in REGEX_KEYS:
+                try:
+                    re.compile(value)
+                except re.error as exc:
+                    problems.append(f"'{name}' is not a valid regex: {exc}")
+    return problems
 
 
 def ref_exists(ref: str) -> bool:
