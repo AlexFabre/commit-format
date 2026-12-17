@@ -111,3 +111,12 @@ class TestInvalidConfig:
         assert result.returncode == ExitCode.ERROR
         assert "Traceback" not in result.stderr
         assert "not valid TOML" in result.stdout
+
+    def test_invalid_regex_fails_before_checking_commits(self, git_repo):
+        git_repo.write(".commit-format.toml", "[header]\npattern = '^(fix: '\n")
+        git_repo.commit(GOOD)
+        result = git_repo.run("-ns")
+        assert result.returncode == ExitCode.ERROR
+        assert "Traceback" not in result.stderr
+        assert "is not a valid regex" in result.stdout
+        assert "commits passed" not in result.stdout
