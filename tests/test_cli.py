@@ -4,6 +4,7 @@
 # pylint: disable=R0903
 
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -86,7 +87,7 @@ class TestBaseBranch:
         add_origin(git_repo, tmp_path_factory)
         git_repo.commit(TOO_LONG)
         result = git_repo.run("-ns", "-v")
-        assert "Default 'origin/main'" in git_repo.run("--help").stdout
+        assert "or 'origin/main'" in git_repo.run("--help").stdout
         assert result.returncode == ExitCode.VIOLATIONS
 
     def test_detects_origin_main_without_origin_head(self, git_repo, tmp_path_factory):
@@ -561,6 +562,36 @@ class TestConfigV1:
         assert "unknown rule 'subject-patern', did you mean 'subject-pattern'?" in (
             result.stdout
         )
+
+    def test_base_from_config(self, git_repo):
+        git_repo.commit(TOO_LONG)
+        git_repo.git("branch", "-q", "base")
+        git_repo.commit(GOOD)
+        git_repo.write(".commit-format.toml", V1 + "[general]\nbase = 'base'\n")
+        result = git_repo.run("-ns")
+        assert result.returncode == ExitCode.OK
+        assert "1/1 commits passed" in result.stdout
+        # The command line has priority over the config.
+        assert git_repo.run("-ns", "-b", "main").returncode == ExitCode.VIOLATIONS
+
+    def test_unknown_base_from_config(self, git_repo):
+        git_repo.write(".commit-format.toml", V1 + "[general]\nbase = 'nope'\n")
+        git_repo.commit(GOOD)
+        result = git_repo.run("-ns")
+        assert result.returncode == ExitCode.ERROR
+        assert "Base branch 'nope' not found" in result.stdout
+
+    def test_spelling_off_does_not_need_codespell(self, git_repo):
+        git_repo.write(
+            ".commit-format.toml", V1 + "[rules.spelling]\nseverity = 'off'\n"
+        )
+        git_repo.commit(GOOD)
+        git_dir = os.path.dirname(shutil.which("git"))
+        if os.path.exists(os.path.join(git_dir, "codespell")):
+            pytest.skip("codespell is installed next to git")
+        git_repo.env["PATH"] = git_dir
+        result = git_repo.run()
+        assert result.returncode == ExitCode.OK
 
     def test_legacy_format_warns(self, git_repo):
         git_repo.write(".commit-format.toml", "[body]\nrequired = true\n")
