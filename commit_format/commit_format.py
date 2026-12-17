@@ -14,6 +14,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import tomllib
 from enum import IntEnum, IntFlag
 from importlib.metadata import PackageNotFoundError, version
@@ -101,6 +102,11 @@ TEMPLATE_SCHEMA = {
 
 # The scissors line written by 'git commit -v', after a comment character.
 SCISSORS = re.compile(r"^\S -{24} >8 -{24}$")
+
+# A finding in codespell's report: "<path>:<line>: <word> ==> <fix>".
+CODESPELL_LINE = re.compile(
+    r"^(?P<path>.*):(?P<line>\d+): (?P<word>\S+) ==> (?P<fix>.+)$"
+)
 
 # A line that starts a trailer: "Token: value".
 TRAILER_LINE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9-]*\s*:")
@@ -248,36 +254,43 @@ class CommitFormat:
     def get_commit_message(self, commit_sha: str) -> str:
         return self.git("show", "-s", "--format=%B", commit_sha).strip()
 
-    def run_codespell(self, message: str) -> tuple:
-        result = subprocess.run(
-            ["codespell", *(["-c"] if colors_enabled() else []), "-", "-"],
-            input=message,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        lines = result.stdout.strip().split("\n")
-        selected_lines = [line for index, line in enumerate(lines) if index % 2 != 0]
-        faulty_words = [line.split()[0] for line in selected_lines if line]
-        return "\n".join(selected_lines), faulty_words
+    def run_codespell(self, message: str) -> list:
+        """
+        Spell-check a message with codespell.
+
+        Return the findings as (line number, word, fix) tuples. Exit with ERROR
+        when codespell itself fails.
+        """
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, "COMMIT_MSG")
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(message + "\n")
+            result = subprocess.run(
+                ["codespell", path], capture_output=True, text=True, check=False
+            )
+        # 0: no misspelling, 65: misspellings found. Anything else is an error.
+        if result.returncode not in (0, 65):
+            output = (result.stderr or result.stdout).strip()
+            self.error(f"codespell failed (exit code {result.returncode}): {output}")
+            sys.exit(ExitCode.ERROR)
+        return [
+            (line, word, fix)
+            for _, line, word, fix in parse_codespell_output(result.stdout)
+        ]
 
     def spell_check(self, commit: str, commit_message: str) -> int:
-        spell_error = 0
+        findings = self.run_codespell(commit_message)
+        if not findings:
+            return 0
 
-        # Run codespell
-        codespell_proposition, faulty_words = self.run_codespell(commit_message)
-        if codespell_proposition:
-            spell_error |= Error.SPELLING_MISTAKES
-            self.warning(f"Commit {commit} has spelling mistakes")
-            self.info(
-                self.highlight_words_in_txt(f"---\n{commit_message}", faulty_words)
-            )
-            self.info(f"---\nCodespell fix proposition:\n{codespell_proposition}\n---")
-
-        # Run another spelling tool:
-        # ...
-
-        return spell_error
+        self.warning(f"Commit {commit} has spelling mistakes")
+        faulty_words = [word for _, word, _ in findings]
+        self.info(self.highlight_words_in_txt(f"---\n{commit_message}", faulty_words))
+        propositions = "\n".join(
+            f"\tline {line}: {word} ==> {fix}" for line, word, fix in findings
+        )
+        self.info(f"---\nCodespell fix proposition:\n{propositions}\n---")
+        return Error.SPELLING_MISTAKES
 
     def lines_length(self, commit: str, commit_message: str, length_limit) -> int:
 
@@ -720,6 +733,27 @@ def check_regex(name: str, value) -> list:
     except re.error as exc:
         return [f"'{name}' is not a valid regex: {exc}"]
     return []
+
+
+def parse_codespell_output(output: str) -> list:
+    """
+    Parse codespell's report, one finding per line: "<path>:<line>: <word> ==> <fix>".
+
+    Return (path, line number, word, fix) tuples. Other lines are ignored.
+    """
+    findings = []
+    for line in output.splitlines():
+        match = CODESPELL_LINE.match(line)
+        if match:
+            findings.append(
+                (
+                    match["path"],
+                    int(match["line"]),
+                    match["word"],
+                    match["fix"].strip(),
+                )
+            )
+    return findings
 
 
 def ref_exists(ref: str) -> bool:

@@ -3,6 +3,8 @@
 # pylint: disable=C0116
 # pylint: disable=R0903
 
+import subprocess
+
 import pytest
 
 from commit_format.commit_format import (
@@ -17,6 +19,7 @@ from commit_format.commit_format import (
     get_version,
     is_url,
     paint,
+    parse_codespell_output,
     validate_template,
 )
 
@@ -609,3 +612,60 @@ class TestColors:
         configure_colors("never")
         cf = CommitFormat()
         assert cf.highlight_words_in_txt("a typo here", ["typo"]) == "a typo here"
+
+
+class TestParseCodespellOutput:
+    def test_findings(self):
+        output = (
+            "/tmp/x/COMMIT_MSG:3: dependancies ==> dependencies\n"
+            "/tmp/x/COMMIT_MSG:4: verison ==> version\n"
+        )
+        assert parse_codespell_output(output) == [
+            ("/tmp/x/COMMIT_MSG", 3, "dependancies", "dependencies"),
+            ("/tmp/x/COMMIT_MSG", 4, "verison", "version"),
+        ]
+
+    def test_several_fixes_and_reason(self):
+        output = (
+            "MSG:2: clas ==> class, disabled because of name clash in c++\n"
+            "MSG:5: thier ==> their, there\n"
+        )
+        assert parse_codespell_output(output) == [
+            ("MSG", 2, "clas", "class, disabled because of name clash in c++"),
+            ("MSG", 5, "thier", "their, there"),
+        ]
+
+    def test_path_with_colon(self):
+        output = "C:\\Temp\\COMMIT_MSG:7: teh ==> the\n"
+        assert parse_codespell_output(output) == [
+            ("C:\\Temp\\COMMIT_MSG", 7, "teh", "the")
+        ]
+
+    def test_other_lines_are_ignored(self):
+        output = "WARNING: something\n\nMSG:1: teh ==> the\nsummary line\n"
+        assert parse_codespell_output(output) == [("MSG", 1, "teh", "the")]
+
+    def test_empty_output(self):
+        assert not parse_codespell_output("")
+
+
+class TestRunCodespell:
+    def test_codespell_failure_is_an_error(self, monkeypatch, capsys):
+        def fake_run(*_args, **_kwargs):
+            return subprocess.CompletedProcess([], 2, "", "unrecognized option")
+
+        monkeypatch.setattr("subprocess.run", fake_run)
+        with pytest.raises(SystemExit) as exc_info:
+            CommitFormat().run_codespell("fix: a")
+        assert exc_info.value.code == 2
+        out = capsys.readouterr().out
+        assert "codespell failed (exit code 2): unrecognized option" in out
+
+    def test_findings_with_line_numbers(self, monkeypatch):
+        def fake_run(args, **_kwargs):
+            return subprocess.CompletedProcess(
+                args, 65, f"{args[-1]}:3: teh ==> the\n", ""
+            )
+
+        monkeypatch.setattr("subprocess.run", fake_run)
+        assert CommitFormat().run_codespell("fix: a\n\nteh") == [(3, "teh", "the")]
