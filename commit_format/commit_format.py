@@ -34,6 +34,32 @@ GREEN = "\033[92m"
 BLUE = "\033[94m"
 RESET = "\033[0m"
 
+# Output settings, changed once by configure_colors().
+_OUTPUT = {"color": True}
+
+
+def configure_colors(mode: str):
+    """
+    Enable or disable colors.
+
+    'always' and 'never' force the choice. 'auto' enables colors only when
+    stdout is a terminal and NO_COLOR is not set (https://no-color.org).
+    """
+    if mode == "auto":
+        enabled = sys.stdout.isatty() and not os.environ.get("NO_COLOR")
+    else:
+        enabled = mode == "always"
+    _OUTPUT["color"] = enabled
+
+
+def colors_enabled() -> bool:
+    return _OUTPUT["color"]
+
+
+def paint(color: str, text: str) -> str:
+    """Wrap the text in the color, when colors are enabled."""
+    return f"{color}{text}{RESET}" if colors_enabled() else text
+
 
 class ExitCode(IntEnum):
     """Process exit codes."""
@@ -112,20 +138,18 @@ class CommitFormat:
 
     def error(self, text: str):
         """Prints the given text in red."""
-        print(f"{RED}{text}{RESET}")
+        print(paint(RED, text))
 
     def warning(self, text: str):
         """Prints the given text in yellow."""
-        print(f"{YELLOW}{text}{RESET}")
+        print(paint(YELLOW, text))
 
-    def highlight_words_in_txt(
-        self, text: str, words="", highlight_color=f"{RED}"
-    ) -> str:
+    def highlight_words_in_txt(self, text: str, words="", highlight_color=RED) -> str:
         """Prints the given text and highlights the words in the list."""
         for word in words:
             word = self.remove_ansi_color_codes(word)
             text = text[::-1].replace(
-                f"{word}"[::-1], f"{highlight_color}{word}{RESET}"[::-1], 1
+                f"{word}"[::-1], paint(highlight_color, word)[::-1], 1
             )[::-1]
         return text
 
@@ -223,7 +247,7 @@ class CommitFormat:
 
     def run_codespell(self, message: str) -> tuple:
         result = subprocess.run(
-            ["codespell", "-c", "-", "-"],
+            ["codespell", *(["-c"] if colors_enabled() else []), "-", "-"],
             input=message,
             capture_output=True,
             text=True,
@@ -332,7 +356,7 @@ class CommitFormat:
         if len(lines) < 2 or lines[1].strip() == "":
             return 0
         self.warning(f"Commit {commit}: missing blank line after the subject")
-        self.info(f"---\n{lines[0]}\n{RED}{lines[1]}{RESET}\n---")
+        self.info(f"---\n{lines[0]}\n{paint(RED, lines[1])}\n---")
         return Error.BLANK_LINE_MISSING
 
     def load_template(self, template_path: str):
@@ -778,9 +802,17 @@ def main():
         help="skip merge commits",
     )
     parser.add_argument(
+        "--color",
+        choices=["auto", "always", "never"],
+        default="auto",
+        help="colorize the output. Default 'auto': only on a terminal, "
+        "and when NO_COLOR is not set",
+    )
+    parser.add_argument(
         "-v", "--verbosity", action="store_true", help="increase output verbosity"
     )
     args = parser.parse_args()
+    configure_colors(args.color)
 
     commit_format = CommitFormat(verbosity=args.verbosity)
 
@@ -814,14 +846,14 @@ def main():
 
     if not commit_list:
         commit_format.info(
-            f"{YELLOW}Warn:{RESET} branch {GREEN}{current_branch}{RESET} "
-            f"has no diff commit with base branch {GREEN}{args.base}{RESET}"
+            f"{paint(YELLOW, 'Warn:')} branch {paint(GREEN, current_branch)} "
+            f"has no diff commit with base branch {paint(GREEN, args.base)}"
         )
         sys.exit(ExitCode.OK)
 
     commit_format.debug(
-        f"Checking {GREEN}{len(commit_list)}{RESET} "
-        f"commits on branch {GREEN}{current_branch}{RESET}"
+        f"Checking {paint(GREEN, str(len(commit_list)))} "
+        f"commits on branch {paint(GREEN, current_branch)}"
     )
 
     pass_count = 0
@@ -841,7 +873,7 @@ def main():
             error_on_commit |= commit_format.template_check(commit, commit_message)
 
         if not error_on_commit:
-            commit_format.info(f"{GREEN}Commit {commit} OK{RESET}")
+            commit_format.info(paint(GREEN, f"Commit {commit} OK"))
             pass_count += 1
         else:
             error_found |= error_on_commit

@@ -6,12 +6,17 @@
 import pytest
 
 from commit_format.commit_format import (
+    RED,
+    RESET,
     CommitFormat,
     Error,
+    colors_enabled,
+    configure_colors,
     contains_url,
     find_config_file,
     get_version,
     is_url,
+    paint,
     validate_template,
 )
 
@@ -558,3 +563,49 @@ forbidden = ["Co-Authored-By"]
             ),
             "'footer.patterns.Assisted-by' must be a str, got 1",
         ]
+
+
+class TestColors:
+    @pytest.fixture(autouse=True)
+    def restore_colors(self):
+        yield
+        configure_colors("always")
+
+    def test_always(self, monkeypatch):
+        monkeypatch.setenv("NO_COLOR", "1")
+        configure_colors("always")
+        assert paint(RED, "x") == f"{RED}x{RESET}"
+
+    def test_never(self):
+        configure_colors("never")
+        assert paint(RED, "x") == "x"
+
+    def test_auto_on_a_terminal(self, monkeypatch):
+        monkeypatch.delenv("NO_COLOR", raising=False)
+        monkeypatch.setattr("sys.stdout.isatty", lambda: True)
+        configure_colors("auto")
+        assert colors_enabled() is True
+
+    def test_auto_when_piped(self, monkeypatch):
+        monkeypatch.delenv("NO_COLOR", raising=False)
+        monkeypatch.setattr("sys.stdout.isatty", lambda: False)
+        configure_colors("auto")
+        assert colors_enabled() is False
+
+    def test_auto_with_no_color(self, monkeypatch):
+        monkeypatch.setenv("NO_COLOR", "1")
+        monkeypatch.setattr("sys.stdout.isatty", lambda: True)
+        configure_colors("auto")
+        assert colors_enabled() is False
+
+    def test_auto_with_empty_no_color(self, monkeypatch):
+        # NO_COLOR only applies when set to a non-empty value.
+        monkeypatch.setenv("NO_COLOR", "")
+        monkeypatch.setattr("sys.stdout.isatty", lambda: True)
+        configure_colors("auto")
+        assert colors_enabled() is True
+
+    def test_highlight_without_colors(self):
+        configure_colors("never")
+        cf = CommitFormat()
+        assert cf.highlight_words_in_txt("a typo here", ["typo"]) == "a typo here"
