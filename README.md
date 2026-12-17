@@ -5,13 +5,16 @@ A tool to check your commit messages format.
 ## Supported checkers
 
 Primarily designed to check for spelling mistakes in commit messages,
-`commit-format` now comes with various checker allowing to:
+`commit-format` now comes with various checkers allowing to:
 
 - Check that each message lines do not exceed a length limit.
-- Check for spelling mistake on commit messages.
-- Check commit header/body/footer against a defined template.
+- Check for spelling mistakes in commit messages.
+- Check that the subject is followed by a blank line.
+- Check commit header/body/footer and trailers against a defined template.
 
 ## Installation
+
+`commit-format` requires Python 3.11 or later.
 
 ```sh
 pip install commit-format
@@ -22,6 +25,27 @@ Help command will show you all available options:
 ```sh
 commit-format --help
 ```
+
+## How a message is read
+
+`commit-format` splits each commit message the way git does:
+
+```txt
+fix: parser: handle empty input           <- subject (header): line 1
+
+The parser crashed on an empty file.      <- body: everything between the
+Return an empty result instead.              subject and the trailers
+
+Assisted-by: Claude:claude-opus-5-5       <- trailers: the last paragraph,
+Signed-off-by: Jane Doe <jane@example.com>   when made of "Token: value" lines
+```
+
+- The **subject** is the first line. It must be followed by a blank line.
+- The **trailers** are found with git's own rules
+  (`git interpret-trailers --parse`): only in the last paragraph, never in the
+  subject. They are never counted as body.
+- The **footer** is the last line of the trailer block. A message without
+  trailers has no footer.
 
 ## Format options
 
@@ -51,50 +75,94 @@ commit-format -l 80
 ### `-ns`, `--no-spelling` Disable spelling mistake
 
 By default, `commit-format` checks for common spelling mistakes in the commit
-messages. This option rely on `codespell` and may produce some false-positive
-results. This new option `-ns` `--no-spelling` let the user disable the
+messages. This option relies on `codespell` and may produce some false-positive
+results. The option `-ns` `--no-spelling` lets the user disable the
 spelling checker.
 
 ```sh
 commit-format -ns
 ```
 
+### Blank line after the subject
+
+The line after the subject must be empty. This check is always on, with or
+without a template. Projects that wrap their subjects on purpose can turn it
+off in the template:
+
+```toml
+[header]
+# The header is every line up to the first blank line, and no blank line
+# is required after the first line.
+single_line = false
+```
+
 ### `-t`, `--template` Template compliance
 
 You can provide a configuration TOML file template to validate the commit
-header/footer format and required symbols.
+header, body, footer and trailers.
 
 Usage:
 
 ```sh
-commit-format -t /path/to/.commit-format
+commit-format -t /path/to/.commit-format.toml
 ```
+
+Without `-t`, `commit-format` looks for `.commit-format` or
+`.commit-format.toml` in the current directory, then at the root of the
+repository.
 
 Template schema (TOML):
 
-- [header]
-  - pattern: Regex that the first line (header) must match.
-- [body]
-  - required: (true/false) Require the commit to have a body.
-- [footer]
-  - pattern: Regex that the last line (footer) must match.
+- `[header]`
+  - `pattern`: Regex that the first line (header) must match.
+  - `single_line`: (true/false, default true) The header is the first line
+    only, and a blank line must follow it. See above.
+- `[body]`
+  - `required`: (true/false) Require the commit to have a body.
+- `[footer]`
+  - `pattern`: Regex that the last line of the trailer block (footer) must
+    match. A message without trailers reports a missing footer.
+  - `required`: List of trailers that must be present.
+  - `forbidden`: List of trailers that must not appear.
+  - `last`: Trailer that must be the last one. It is also required.
+- `[footer.patterns]`
+  - `"<Token>" = regex`: Regex that the value of this trailer must match.
 
-Example `.commit-format`:
+Trailer names are case-insensitive, as in git: `forbidden = ["Co-Authored-By"]`
+also rejects `Co-authored-by:`.
+
+Example `.commit-format.toml`:
 
 ```toml
 [header]
 # Header line regex:
-pattern = "^(feat: |fix: |ci: |doc: ).+$"
+pattern = '^(feat|fix|ci|doc): .+$'
 
 [body]
 # Require commit to have a body. (i.e. prevent single line commit message).
 required = true
 
 [footer]
-# Footer line regex
-pattern = "^(Signed-off-by: ).+$"
+# Every commit is signed off, and the sign-off comes last.
+required = ["Signed-off-by"]
+last = "Signed-off-by"
+forbidden = ["Co-Authored-By"]
 
+[footer.patterns]
+"Signed-off-by" = '^[^<>]+ <[^@\s<>]+@[^@\s<>]+>$'
+# AI assistance is disclosed as "Agent:model [tools]".
+"Assisted-by" = '^[A-Za-z0-9_.-]+:[A-Za-z0-9_.-]+( \S+)*$'
 ```
+
+> **Write regexes as TOML literal strings**, between single quotes: `'...'`,
+> or `'''...'''` when the regex contains a single quote. In a basic string
+> (`"..."`), TOML reads the backslashes itself: `"\b"` becomes a backspace
+> instead of a word boundary, and `"\d"` is a TOML error. `commit-format` warns
+> about patterns that contain such control characters.
+
+The template is checked when it loads, before any commit: unknown sections or
+keys, values of the wrong type and regexes that do not compile are reported
+with the name of the key, and the run stops with exit code 2.
 
 ## Behavior option
 
@@ -102,8 +170,9 @@ pattern = "^(Signed-off-by: ).+$"
 
 By default the script will only run on a branch and stop when reaching the base
 branch.  
-Without option `-a`, if run on a base branch directly, or on a branch that has
-no commit difference with `main`, the script will stop and return this message:
+Without option `-a`, when run on the base branch itself, or on a branch that
+has no commit difference with the base branch, the script stops with exit code
+0 and this kind of message:
 
 ```sh
 Warn: branch HEAD has no diff commit with base branch origin/main
@@ -124,11 +193,20 @@ commit-format -a
 
 You can set the base branch name according to your project.  
 As described in `option -a` section the base branch name is required to let the
-script restrict its analysis on the commits of a branch. Default value for the
-base branch name is `main`.  
+script restrict its analysis on the commits of a branch.
 
-> When running this script in a CI environment, you may be required to fetch your
-> base branch manually.
+By default, the base branch is the remote's default branch, as
+`origin/<name>` (from `refs/remotes/origin/HEAD`). Without it, the first
+existing branch among `origin/main`, `origin/master`, `main` and `master` is
+used. On a local `main` branch, the default base `origin/main` means that the
+commits not pushed yet are checked.
+
+If the base branch does not exist, the script stops with exit code 2 instead
+of checking nothing.
+
+> When running this script in a CI environment, check out the full history so
+> that every commit of the branch can be compared with the base branch, for
+> example with `fetch-depth: 0` in `actions/checkout`.
 > See [github workflow](.github/workflows/commit-format.yml) example.
 
 Usage:
@@ -137,6 +215,30 @@ Usage:
 commit-format -b origin/main
 ```
 
+### `--no-merges` Skip merge commits
+
+Merge commits are checked by default. A merge such as
+`Merge branch 'main' into feature` has no body and no sign-off, so it fails a
+strict template. Option `--no-merges` skips them.
+
+```sh
+commit-format --no-merges
+```
+
+### `--color` Colored output
+
+`--color auto` (the default) colors the output only when it is a terminal and
+the `NO_COLOR` environment variable is not set. `--color always` and
+`--color never` force the choice.
+
 ### `-v`, `--verbosity`
 
 Display debug messages from the script.
+
+## Exit codes
+
+| Code | Meaning |
+| --- | --- |
+| 0 | All checked commits pass, or there is nothing to check |
+| 1 | At least one commit has a violation |
+| 2 | Usage, config or git error: the check could not run |
