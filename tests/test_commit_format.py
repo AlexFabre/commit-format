@@ -664,8 +664,9 @@ class TestRunCodespell:
 
     def test_findings_with_line_numbers(self, monkeypatch):
         def fake_run(args, **_kwargs):
+            # codespell gets the directory and reports the file inside it.
             return subprocess.CompletedProcess(
-                args, 65, f"{args[-1]}:3: teh ==> the\n", ""
+                args, 65, f"{args[-1]}/COMMIT_MSG_0:3: teh ==> the\n", ""
             )
 
         monkeypatch.setattr("subprocess.run", fake_run)
@@ -752,3 +753,24 @@ class TestSpellingOptions:
     def test_wrong_type(self):
         problems = validate_template({"spelling": {"dictionary": 3}})
         assert problems == ["'spelling.dictionary' must be a str or list, got 3"]
+
+
+class TestRunCodespellMany:
+    def test_findings_are_mapped_to_messages(self, monkeypatch):
+        calls = []
+
+        def fake_run(args, **_kwargs):
+            calls.append(args)
+            directory = args[-1]
+            return subprocess.CompletedProcess(
+                args,
+                65,
+                f"{directory}/COMMIT_MSG_2:1: teh ==> the\n"
+                f"{directory}/COMMIT_MSG_0:3: verison ==> version\n",
+                "",
+            )
+
+        monkeypatch.setattr("subprocess.run", fake_run)
+        findings = CommitFormat().run_codespell_many(["a", "b", "c"])
+        assert findings == [[(3, "verison", "version")], [], [(1, "teh", "the")]]
+        assert len(calls) == 1
