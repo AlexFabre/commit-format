@@ -12,11 +12,14 @@ from commit_format.commit_format import (
     RESET,
     CommitFormat,
     Error,
+    Finding,
     colors_enabled,
+    compact_line,
     configure_colors,
     contains_url,
     find_config_file,
     get_version,
+    github_annotation,
     highlight_findings,
     is_url,
     paint,
@@ -774,3 +777,38 @@ class TestRunCodespellMany:
         findings = CommitFormat().run_codespell_many(["a", "b", "c"])
         assert findings == [[(3, "verison", "version")], [], [(1, "teh", "the")]]
         assert len(calls) == 1
+
+
+class TestReporters:
+    def test_compact_line(self):
+        finding = Finding("abc1234", "line-length", "line exceeds 72 chars limit", 3)
+        assert compact_line(finding) == (
+            "abc1234:3: line-length: line exceeds 72 chars limit"
+        )
+
+    def test_compact_line_without_line(self):
+        finding = Finding("abc1234", "body-missing", "commit body is empty")
+        assert compact_line(finding) == "abc1234: body-missing: commit body is empty"
+
+    def test_github_annotation(self):
+        finding = Finding("abc1234", "trailer-forbidden", "forbidden trailer X", 5)
+        assert github_annotation(finding) == (
+            "::error title=commit-format%3A trailer-forbidden::"
+            "Commit abc1234, line 5: forbidden trailer X"
+        )
+
+    def test_github_annotation_escaping(self):
+        finding = Finding("abc", "spelling-mistakes", "100% wrong\nnext")
+        assert github_annotation(finding) == (
+            "::error title=commit-format%3A spelling-mistakes::"
+            "Commit abc: 100%25 wrong%0Anext"
+        )
+
+    def test_text_output_records_findings(self):
+        cf = CommitFormat()
+        cf.blank_line_check("abc", "fix: a\nbody")
+        assert cf.findings == [
+            Finding(
+                "abc", "blank-line-missing", "missing blank line after the subject", 2
+            )
+        ]

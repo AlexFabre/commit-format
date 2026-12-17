@@ -17,6 +17,7 @@ import subprocess
 import sys
 import tempfile
 import tomllib
+from dataclasses import asdict, dataclass
 from enum import IntEnum, IntFlag
 from importlib.metadata import PackageNotFoundError, version
 from urllib.parse import urlparse
@@ -88,6 +89,25 @@ class Error(IntFlag):
     TRAILER_PATTERN_MISMATCH = 0x800
 
 
+def rule_id(error: Error) -> str:
+    """The rule identifier of a kind of violation, e.g. 'line-length'."""
+    return error.name.lower().replace("_", "-")
+
+
+@dataclass
+class Finding:
+    """One rule violation found in a commit message."""
+
+    commit: str
+    rule: str
+    message: str
+    line: int | None = None
+    severity: str = "error"
+
+
+OUTPUT_FORMATS = ("text", "compact", "json", "github")
+
+
 # Known template keys and their expected types, by section.
 TEMPLATE_SCHEMA = {
     "header": {"pattern": str, "single_line": bool},
@@ -156,20 +176,43 @@ def contains_url(string: str) -> bool:
 
 
 class CommitFormat:
-    def __init__(self, verbosity=False, limit=72, spelling=True):
+    def __init__(self, verbosity=False, limit=72, spelling=True, output_format="text"):
         self.verbosity = verbosity
         self.limit = limit
         self.spelling = spelling
+        self.output_format = output_format
+        self.findings = []
         self.commit_template = None
         self.template_dir = "."
 
+    def machine_output(self) -> bool:
+        """True when stdout is reserved for findings (compact, json, github)."""
+        return self.output_format != "text"
+
     def error(self, text: str):
-        """Prints the given text in red."""
-        print(paint(RED, text))
+        """Prints the given text in red (on stderr for machine output)."""
+        if self.machine_output():
+            print(text, file=sys.stderr)
+        else:
+            print(paint(RED, text))
 
     def warning(self, text: str):
-        """Prints the given text in yellow."""
-        print(paint(YELLOW, text))
+        """Prints the given text in yellow (on stderr for machine output)."""
+        if self.machine_output():
+            print(text, file=sys.stderr)
+        else:
+            print(paint(YELLOW, text))
+
+    def record(self, commit: str, error: Error, message: str, line=None):
+        """Record a finding without printing it."""
+        self.findings.append(Finding(commit, rule_id(error), message, line))
+
+    def report(self, commit: str, error: Error, message: str, line=None, details=()):
+        """Record a finding. In text output, print it with its details."""
+        self.record(commit, error, message, line)
+        self.info(paint(YELLOW, f"Commit {commit}: {message}"))
+        for detail in details:
+            self.info(detail)
 
     def highlight_words_in_txt(self, text: str, words="", highlight_color=RED) -> str:
         """Prints the given text and highlights the words in the list."""
@@ -185,13 +228,14 @@ class CommitFormat:
         return ansi_escape_pattern.sub("", text)
 
     def info(self, text: str):
-        """Prints the given text in blue."""
-        print(text)
+        """Prints the given text, in text output only."""
+        if not self.machine_output():
+            print(text)
 
     def debug(self, text: str):
-        """Prints the given text in green."""
+        """Prints the given text when verbose (on stderr for machine output)."""
         if self.verbosity:
-            print(text)
+            print(text, file=sys.stderr if self.machine_output() else sys.stdout)
 
     def git(self, *args: str, input_text: str | None = None) -> str:
         """Run a git command and return its output. Exit with ERROR if it fails."""
@@ -257,7 +301,7 @@ class CommitFormat:
         self.warning(
             f"Running on base branch {base_branch}. Use option -a to check base branch commits."
         )
-        sys.exit(ExitCode.OK)
+        return None
 
     def list_all_commits(self, no_merges=False) -> list:
         return self.read_commits(None, no_merges)
@@ -348,7 +392,9 @@ class CommitFormat:
         if not findings:
             return 0
 
-        self.warning(f"Commit {commit} has spelling mistakes")
+        for line, word, fix in findings:
+            self.record(commit, Error.SPELLING_MISTAKES, f"{word} ==> {fix}", line)
+        self.info(paint(YELLOW, f"Commit {commit} has spelling mistakes"))
         self.info(f"---\n{highlight_findings(commit_message, findings)}")
         propositions = "\n".join(
             f"\tline {line}: {word} ==> {fix}" for line, word, fix in findings
@@ -388,8 +434,22 @@ class CommitFormat:
                     # Check for lines containing URLs.
                     # Comply with expected format for URL: [index] url://...
                     if is_url(line.split()[-1]) and len(line.split()) == 2:
+                        highlighted_commit_message += line
                         continue
                     url_format_error = True
+                    self.record(
+                        commit,
+                        Error.URL_FORMAT,
+                        "bad URL format, expected: [index] url://...",
+                        line_number,
+                    )
+                else:
+                    self.record(
+                        commit,
+                        Error.LINE_LENGTH,
+                        f"line exceeds {length_limit} chars limit ({line_length})",
+                        line_number,
+                    )
 
                 length_exceeded += 1
 
@@ -415,10 +475,18 @@ class CommitFormat:
         err = 0
         if length_exceeded:
             if url_format_error is True:
-                self.warning(f"Commit {commit}: bad URL format:\n[index] url://...")
+                self.info(
+                    paint(
+                        YELLOW, f"Commit {commit}: bad URL format:\n[index] url://..."
+                    )
+                )
                 err = Error.URL_FORMAT
             else:
-                self.warning(f"Commit {commit}: exceeds {length_limit} chars limit")
+                self.info(
+                    paint(
+                        YELLOW, f"Commit {commit}: exceeds {length_limit} chars limit"
+                    )
+                )
                 err = Error.LINE_LENGTH
             self.info(f"---\n{highlighted_commit_message}\n---")
 
@@ -480,8 +548,13 @@ class CommitFormat:
         lines = commit_message.splitlines()
         if len(lines) < 2 or lines[1].strip() == "":
             return 0
-        self.warning(f"Commit {commit}: missing blank line after the subject")
-        self.info(f"---\n{lines[0]}\n{paint(RED, lines[1])}\n---")
+        self.report(
+            commit,
+            Error.BLANK_LINE_MISSING,
+            "missing blank line after the subject",
+            line=2,
+            details=[f"---\n{lines[0]}\n{paint(RED, lines[1])}\n---"],
+        )
         return Error.BLANK_LINE_MISSING
 
     def load_template(self, template_path: str):
@@ -657,7 +730,8 @@ class CommitFormat:
 
         if trailers is None:
             trailers = self.parse_trailers(commit_message)
-        header, body, footer, *_ = self.split_message(
+        # The footer check finds the footer line itself, from the message.
+        header, body, *_ = self.split_message(
             commit_message, self.single_line_subject(), trailers
         )
 
@@ -667,9 +741,13 @@ class CommitFormat:
             pattern = template["header"]["pattern"]
             if not re.match(pattern, header):
                 errors |= Error.HEADER_PATTERN_MISMATCH
-                self.warning(f"Commit {commit}: header does not match required pattern")
-                self.info(f"Header: '{header}'")
-                self.info(f"Expected pattern: {pattern}")
+                self.report(
+                    commit,
+                    Error.HEADER_PATTERN_MISMATCH,
+                    "header does not match required pattern",
+                    line=1,
+                    details=[f"Header: '{header}'", f"Expected pattern: {pattern}"],
+                )
         except KeyError:
             pass
 
@@ -690,53 +768,79 @@ class CommitFormat:
             body_has_content = any(line.strip() != "" for line in body)
             if not body_has_content:
                 errors |= Error.BODY_MISSING
-                self.warning(f"Commit {commit}: commit body is empty")
+                self.report(commit, Error.BODY_MISSING, "commit body is empty")
 
         errors |= self.footer_check(
-            commit, template.get("footer", {}), footer, trailers
+            commit, template.get("footer", {}), commit_message, trailers
         )
         return errors
 
-    def footer_check(
-        self, commit: str, rules: dict, footer: str, trailers: list
-    ) -> int:
+    def footer_check(self, commit: str, rules: dict, message: str, trailers: list):
         """Check the footer line and the trailers against the [footer] rules."""
         errors = 0
+        lines = message.splitlines()
+
+        # The footer is the last line of the trailer block.
+        last = len(lines) - 1
+        while last > 0 and not lines[last].strip():
+            last -= 1
+        footer = lines[last] if trailers and last > 0 else ""
 
         # Footer line pattern, applied to the last line of the trailer block
         if "pattern" in rules:
             if footer == "":
                 errors |= Error.FOOTER_MISSING
-                self.warning(
-                    f"Commit {commit}: missing required footer section"
-                    " (no trailer block such as 'Signed-off-by: ...')"
+                self.report(
+                    commit,
+                    Error.FOOTER_MISSING,
+                    "missing required footer section"
+                    " (no trailer block such as 'Signed-off-by: ...')",
                 )
             elif not re.match(rules["pattern"], footer):
                 errors |= Error.FOOTER_PATTERN_MISMATCH
-                self.warning(f"Commit {commit}: footer line does not match pattern")
-                self.info(f"Footer: '{footer}'")
-                self.info(f"Expected pattern: {rules['pattern']}")
+                self.report(
+                    commit,
+                    Error.FOOTER_PATTERN_MISMATCH,
+                    "footer line does not match pattern",
+                    line=last + 1,
+                    details=[
+                        f"Footer: '{footer}'",
+                        f"Expected pattern: {rules['pattern']}",
+                    ],
+                )
 
         tokens = [token.lower() for token, _ in trailers]
 
         required = list(rules.get("required", []))
-        last = rules.get("last")
-        if last and last.lower() not in (r.lower() for r in required):
-            required.append(last)
+        last_token = rules.get("last")
+        if last_token and last_token.lower() not in (r.lower() for r in required):
+            required.append(last_token)
         for token in required:
             if token.lower() not in tokens:
                 errors |= Error.TRAILER_MISSING
-                self.warning(f"Commit {commit}: missing trailer {token}")
+                self.report(commit, Error.TRAILER_MISSING, f"missing trailer {token}")
 
         for token in rules.get("forbidden", []):
             if token.lower() in tokens:
                 errors |= Error.TRAILER_FORBIDDEN
-                self.warning(f"Commit {commit}: forbidden trailer {token}")
+                self.report(
+                    commit,
+                    Error.TRAILER_FORBIDDEN,
+                    f"forbidden trailer {token}",
+                    line=trailer_line(lines, token),
+                )
 
-        if last and last.lower() in tokens and tokens[-1] != last.lower():
+        if (
+            last_token
+            and last_token.lower() in tokens
+            and tokens[-1] != last_token.lower()
+        ):
             errors |= Error.TRAILER_NOT_LAST
-            self.warning(
-                f"Commit {commit}: last trailer must be {last}, found {trailers[-1][0]}"
+            self.report(
+                commit,
+                Error.TRAILER_NOT_LAST,
+                f"last trailer must be {last_token}, found {trailers[-1][0]}",
+                line=trailer_line(lines, trailers[-1][0]),
             )
 
         patterns = {k.lower(): v for k, v in rules.get("patterns", {}).items()}
@@ -744,11 +848,58 @@ class CommitFormat:
             pattern = patterns.get(token.lower())
             if pattern is not None and not re.match(pattern, value):
                 errors |= Error.TRAILER_PATTERN_MISMATCH
-                self.warning(f"Commit {commit}: trailer {token} does not match pattern")
-                self.info(f"Trailer: '{token}: {value}'")
-                self.info(f"Expected pattern: {pattern}")
+                self.report(
+                    commit,
+                    Error.TRAILER_PATTERN_MISMATCH,
+                    f"trailer {token} does not match pattern",
+                    line=trailer_line(lines, token),
+                    details=[
+                        f"Trailer: '{token}: {value}'",
+                        f"Expected pattern: {pattern}",
+                    ],
+                )
 
         return errors
+
+
+def trailer_line(lines: list, token: str) -> int | None:
+    """The line number of the last trailer with this token, or None."""
+    pattern = re.compile(rf"^{re.escape(token)}\s*:", re.IGNORECASE)
+    for index in range(len(lines) - 1, -1, -1):
+        if pattern.match(lines[index]):
+            return index + 1
+    return None
+
+
+def format_findings(findings: list, output_format: str) -> str:
+    """Format findings for machine-readable output."""
+    if output_format == "json":
+        return json.dumps([asdict(f) for f in findings], indent=2)
+    if output_format == "github":
+        return "\n".join(github_annotation(f) for f in findings)
+    return "\n".join(compact_line(f) for f in findings)
+
+
+def compact_line(finding: Finding) -> str:
+    """One finding per line: '<commit>:<line>: <rule>: <message>'."""
+    where = f"{finding.commit}:{finding.line}" if finding.line else finding.commit
+    return f"{where}: {finding.rule}: {finding.message}"
+
+
+def github_annotation(finding: Finding) -> str:
+    """A GitHub Actions workflow command that creates an annotation."""
+
+    def escape_data(text: str) -> str:
+        return text.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+
+    def escape_property(text: str) -> str:
+        return escape_data(text).replace(":", "%3A").replace(",", "%2C")
+
+    where = f"Commit {finding.commit}"
+    if finding.line:
+        where += f", line {finding.line}"
+    title = escape_property(f"commit-format: {finding.rule}")
+    return f"::{finding.severity} title={title}::{escape_data(f'{where}: {finding.message}')}"
 
 
 def parse_trailer_lines(text: str, separator: str) -> list:
@@ -1007,6 +1158,14 @@ def main():
         help="skip merge commits",
     )
     parser.add_argument(
+        "--format",
+        choices=OUTPUT_FORMATS,
+        default="text",
+        help="output format. 'text' (default) for people, 'compact' for one "
+        "finding per line, 'json' for scripts, 'github' for GitHub Actions "
+        "annotations",
+    )
+    parser.add_argument(
         "--color",
         choices=["auto", "always", "never"],
         default="auto",
@@ -1020,7 +1179,10 @@ def main():
     configure_colors(args.color)
 
     commit_format = CommitFormat(
-        verbosity=args.verbosity, limit=args.limit, spelling=not args.no_spelling
+        verbosity=args.verbosity,
+        limit=args.limit,
+        spelling=not args.no_spelling,
+        output_format=args.format,
     )
 
     template_path = args.template
@@ -1047,7 +1209,7 @@ def main():
         if not errors:
             commit_format.info(paint(GREEN, f"Commit {label} OK"))
         warn_deprecated(commit_format)
-        sys.exit(ExitCode.VIOLATIONS if errors else ExitCode.OK)
+        finish(commit_format, ExitCode.VIOLATIONS if errors else ExitCode.OK)
 
     error_found = 0
     commit_format.ensure_repository()
@@ -1060,12 +1222,16 @@ def main():
             current_branch, args.base, args.no_merges
         )
 
+    if commit_list is None:
+        # Running on the base branch: nothing to check.
+        finish(commit_format, ExitCode.OK)
+
     if not commit_list:
         commit_format.info(
             f"{paint(YELLOW, 'Warn:')} branch {paint(GREEN, current_branch)} "
             f"has no diff commit with base branch {paint(GREEN, args.base)}"
         )
-        sys.exit(ExitCode.OK)
+        finish(commit_format, ExitCode.OK)
 
     commit_format.debug(
         f"Checking {paint(GREEN, str(len(commit_list)))} "
@@ -1093,13 +1259,22 @@ def main():
             error_found |= error_on_commit
 
     # Summary
-    print(
+    commit_format.info(
         f"{pass_count}/{len(commit_list)} commits passed, {len(commit_list) - pass_count} failed"
     )
 
     warn_deprecated(commit_format)
 
-    sys.exit(ExitCode.VIOLATIONS if error_found else ExitCode.OK)
+    finish(commit_format, ExitCode.VIOLATIONS if error_found else ExitCode.OK)
+
+
+def finish(commit_format: CommitFormat, exit_code: ExitCode):
+    """Print the findings for machine-readable output, then exit."""
+    if commit_format.machine_output():
+        output = format_findings(commit_format.findings, commit_format.output_format)
+        if output:
+            print(output)
+    sys.exit(exit_code)
 
 
 def warn_deprecated(commit_format: CommitFormat):

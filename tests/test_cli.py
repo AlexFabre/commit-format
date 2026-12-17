@@ -3,6 +3,7 @@
 # pylint: disable=C0116
 # pylint: disable=R0903
 
+import json
 import shutil
 import subprocess
 import sys
@@ -346,3 +347,79 @@ class TestManyCommits:
         result = git_repo.run("-ns")
         assert f"Commit {ok} OK" in result.stdout
         assert f"Commit {unsigned}: missing trailer Signed-off-by" in result.stdout
+
+
+class TestOutputFormats:
+    @pytest.fixture
+    def repo(self, git_repo):
+        git_repo.write(
+            ".commit-format.toml",
+            "[footer]\nforbidden = ['Co-Authored-By']\n",
+        )
+        git_repo.commit(GOOD)
+        self_sha = git_repo.commit(
+            TOO_LONG + "\nno blank line\n\nCo-authored-by: Bot <bot@b.c>"
+        )
+        git_repo.sha = self_sha
+        return git_repo
+
+    def test_compact(self, repo):
+        result = repo.run("-ns", "--format", "compact")
+        assert result.returncode == ExitCode.VIOLATIONS
+        assert result.stdout.splitlines() == [
+            f"{repo.sha}:1: line-length: line exceeds 72 chars limit (105)",
+            f"{repo.sha}:2: blank-line-missing: missing blank line after the subject",
+            f"{repo.sha}:4: trailer-forbidden: forbidden trailer Co-Authored-By",
+        ]
+
+    def test_json(self, repo):
+        result = repo.run("-ns", "--format", "json")
+        assert result.returncode == ExitCode.VIOLATIONS
+        findings = json.loads(result.stdout)
+        assert findings[0] == {
+            "commit": repo.sha,
+            "rule": "line-length",
+            "message": "line exceeds 72 chars limit (105)",
+            "line": 1,
+            "severity": "error",
+        }
+        assert [f["rule"] for f in findings] == [
+            "line-length",
+            "blank-line-missing",
+            "trailer-forbidden",
+        ]
+
+    def test_github(self, repo):
+        result = repo.run("-ns", "--format", "github")
+        assert result.stdout.splitlines()[2] == (
+            "::error title=commit-format%3A trailer-forbidden::"
+            f"Commit {repo.sha}, line 4: forbidden trailer Co-Authored-By"
+        )
+
+    def test_json_when_nothing_to_check(self, git_repo):
+        result = git_repo.run("-ns", "--format", "json")
+        assert result.returncode == ExitCode.OK
+        assert json.loads(result.stdout) == []
+
+    def test_errors_go_to_stderr(self, git_repo):
+        git_repo.commit(GOOD)
+        result = git_repo.run("-ns", "--format", "json", "-t", "missing.toml")
+        assert result.returncode == ExitCode.ERROR
+        assert result.stdout == ""
+        assert "Template file not found" in result.stderr
+
+    def test_file_mode(self, git_repo):
+        git_repo.write("MSG", TOO_LONG + "\n")
+        result = git_repo.run("-ns", "--format", "compact", "--file", "MSG")
+        assert (
+            result.stdout == "MSG:1: line-length: line exceeds 72 chars limit (105)\n"
+        )
+
+    @pytest.mark.skipif(shutil.which("codespell") is None, reason="needs codespell")
+    def test_one_finding_per_typo(self, git_repo):
+        sha = git_repo.commit("fix: a\n\nThe teh word\nand dependancies.")
+        result = git_repo.run("--format", "compact")
+        assert result.stdout.splitlines() == [
+            f"{sha}:3: spelling-mistakes: teh ==> the",
+            f"{sha}:4: spelling-mistakes: dependancies ==> dependencies",
+        ]
