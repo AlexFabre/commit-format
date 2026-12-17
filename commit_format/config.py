@@ -40,6 +40,11 @@ RULES = {
         options={"pattern": REGEX},
         required=("pattern",),
     ),
+    "subject-max-length": Rule(
+        "The subject (first line) is not longer than a limit.",
+        options={"max": int},
+        required=("max",),
+    ),
     "blank-line-after-subject": Rule(
         "The line after the subject is empty.",
         default_severity="error",
