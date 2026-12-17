@@ -252,6 +252,46 @@ class TestLoadTemplate:
             cf.load_template(str(tmp_path / "nonexistent"))
         assert exc_info.value.code == 2
 
+    def test_lost_escape_in_basic_string_warns(self, tmp_path, capsys):
+        cf = CommitFormat()
+        template_file = tmp_path / ".commit-format"
+        # In a TOML basic string, \b is a backspace, not a regex word boundary.
+        template_file.write_text('[header]\npattern = "^(?!.*\\bwip\\b).+$"\n')
+        cf.load_template(str(template_file))
+        out = capsys.readouterr().out
+        assert "'header.pattern' contains control characters ('\\x08')" in out
+
+    def test_literal_string_keeps_escapes(self, tmp_path, capsys):
+        cf = CommitFormat()
+        template_file = tmp_path / ".commit-format"
+        template_file.write_text("[header]\npattern = '^(?!.*\\bwip\\b).+$'\n")
+        cf.load_template(str(template_file))
+        assert "control characters" not in capsys.readouterr().out
+        assert cf.template_check("abc", "fix: wip display") == (
+            Error.HEADER_PATTERN_MISMATCH
+        )
+        assert cf.template_check("abc", "fix: wipe display") == 0
+
+    def test_tab_in_basic_string_does_not_warn(self, tmp_path, capsys):
+        cf = CommitFormat()
+        template_file = tmp_path / ".commit-format"
+        template_file.write_text('[header]\npattern = "^fix:\\t.+$"\n')
+        cf.load_template(str(template_file))
+        assert "control characters" not in capsys.readouterr().out
+
+    def test_invalid_escape_is_a_one_line_error(self, tmp_path, capsys):
+        cf = CommitFormat()
+        template_file = tmp_path / ".commit-format"
+        # \d is not a valid escape in a TOML basic string.
+        template_file.write_text('[header]\npattern = "^fix\\d+: .+$"\n')
+        with pytest.raises(SystemExit) as exc_info:
+            cf.load_template(str(template_file))
+        assert exc_info.value.code == 2
+        out = capsys.readouterr().out
+        assert "not valid TOML" in out
+        assert "(at line 2, column" in out
+        assert "TOML literal strings" in out
+
 
 class TestFindConfigFile:
     def test_find_in_current_dir(self, tmp_path, monkeypatch):

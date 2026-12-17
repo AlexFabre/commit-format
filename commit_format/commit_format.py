@@ -282,26 +282,57 @@ class CommitFormat:
         return err
 
     def load_template(self, template_path: str):
-        if os.path.isfile(template_path):
-            with open(template_path, mode="rb") as f:
-                raw_template = f.read()
-
-            try:
-                self.commit_template = tomllib.loads(raw_template.decode("utf-8"))
-                return
-            except tomllib.TOMLDecodeError:
-                pass
-
-            # Legacy compatibility: older templates may leave regex patterns unquoted.
-            normalized_template = self._normalize_template(raw_template.decode("utf-8"))
-            try:
-                self.commit_template = tomllib.loads(normalized_template)
-            except tomllib.TOMLDecodeError:
-                self.error(f"Template file is not valid TOML: {template_path}")
-                raise
-        else:
+        if not os.path.isfile(template_path):
             self.error(f"Template file not found or unreadable: {template_path}")
             sys.exit(ExitCode.ERROR)
+
+        try:
+            with open(template_path, encoding="utf-8") as f:
+                text = f.read()
+        except (OSError, UnicodeDecodeError) as exc:
+            self.error(f"Template file cannot be read: {template_path}: {exc}")
+            sys.exit(ExitCode.ERROR)
+
+        try:
+            self.commit_template = tomllib.loads(text)
+        except tomllib.TOMLDecodeError:
+            # Legacy compatibility: older templates may leave regex patterns unquoted.
+            # Normalizing keeps line numbers, so a second error points to the right line.
+            try:
+                self.commit_template = tomllib.loads(self._normalize_template(text))
+            except tomllib.TOMLDecodeError as exc:
+                message = f"Template file is not valid TOML: {template_path}: {exc}"
+                if "\\" in str(exc):
+                    message += (
+                        ". Write regex patterns as TOML literal strings"
+                        " ('...' or '''...''') to keep backslashes."
+                    )
+                self.error(message)
+                sys.exit(ExitCode.ERROR)
+
+        self._warn_control_characters(self.commit_template)
+
+    def _warn_control_characters(self, table: dict, section: str = ""):
+        """
+        Warn about strings that contain control characters.
+
+        In a TOML basic string ("..."), \\b is a backspace: a regex written there
+        silently loses its word boundaries. Tabs and line breaks are ignored, since
+        they match the same characters as their regex escapes.
+        """
+        for key, value in table.items():
+            name = f"{section}.{key}" if section else key
+            if isinstance(value, dict):
+                self._warn_control_characters(value, name)
+            elif isinstance(value, str):
+                found = sorted(set(re.findall(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", value)))
+                if found:
+                    shown = ", ".join(repr(c) for c in found)
+                    self.warning(
+                        f"Template '{name}' contains control characters ({shown}):"
+                        " a regex escape such as \\b was probably lost. Write it as"
+                        " a TOML literal string: '...'"
+                    )
 
     def _normalize_template(self, template_text: str) -> str:
         """
