@@ -99,6 +99,9 @@ TEMPLATE_SCHEMA = {
     },
 }
 
+# The scissors line written by 'git commit -v', after a comment character.
+SCISSORS = re.compile(r"^\S -{24} >8 -{24}$")
+
 # A line that starts a trailer: "Token: value".
 TRAILER_LINE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9-]*\s*:")
 
@@ -343,6 +346,44 @@ class CommitFormat:
             self.info(f"---\n{highlighted_commit_message}\n---")
 
         return err
+
+    def check_message(self, commit: str, message: str, limit: int, spelling: bool):
+        """Run every enabled check on one message. Return the Error flags found."""
+        errors = 0
+        if spelling:
+            errors |= self.spell_check(commit, message)
+        errors |= self.lines_length(commit, message, limit)
+        if self.single_line_subject():
+            errors |= self.blank_line_check(commit, message)
+        if self.commit_template is not None:
+            errors |= self.template_check(commit, message)
+        return errors
+
+    def read_message_file(self, path: str) -> str:
+        """
+        Read a commit message from a file, or from stdin when the path is '-'.
+
+        The message is cleaned up the way git does before it records a commit:
+        everything below the scissors line of 'git commit -v' is dropped, then
+        comment lines (core.commentChar) and extra blank lines are removed.
+        """
+        try:
+            if path == "-":
+                text = sys.stdin.read()
+            else:
+                with open(path, encoding="utf-8") as f:
+                    text = f.read()
+        except (OSError, UnicodeDecodeError) as exc:
+            self.error(f"Cannot read commit message: {path}: {exc}")
+            sys.exit(ExitCode.ERROR)
+
+        lines = text.splitlines()
+        for index, line in enumerate(lines):
+            if SCISSORS.match(line):
+                lines = lines[:index]
+                break
+        text = "\n".join(lines) + "\n"
+        return self.git("stripspace", "--strip-comments", input_text=text).strip()
 
     def single_line_subject(self) -> bool:
         """The subject is the first line only, unless the template opts out."""
@@ -797,6 +838,14 @@ def main():
         help="check all commits (including base branch commits)",
     )
     parser.add_argument(
+        "-f",
+        "--file",
+        type=str,
+        default=None,
+        help="check a single commit message read from FILE ('-' for stdin) "
+        "instead of commits, for example in a commit-msg hook",
+    )
+    parser.add_argument(
         "--no-merges",
         action="store_true",
         help="skip merge commits",
@@ -833,6 +882,17 @@ def main():
         )
         sys.exit(ExitCode.ERROR)
 
+    if args.file:
+        label = "message" if args.file == "-" else os.path.basename(args.file)
+        message = commit_format.read_message_file(args.file)
+        errors = commit_format.check_message(
+            label, message, args.limit, not args.no_spelling
+        )
+        if not errors:
+            commit_format.info(paint(GREEN, f"Commit {label} OK"))
+        warn_deprecated(commit_format)
+        sys.exit(ExitCode.VIOLATIONS if errors else ExitCode.OK)
+
     error_found = 0
     commit_format.ensure_repository()
     current_branch = commit_format.get_current_branch()
@@ -859,19 +919,10 @@ def main():
     pass_count = 0
 
     for commit in commit_list:
-        error_on_commit = 0
         commit_message = commit_format.get_commit_message(commit)
-        if args.no_spelling is False:
-            error_on_commit |= commit_format.spell_check(commit, commit_message)
-
-        error_on_commit |= commit_format.lines_length(
-            commit, commit_message, args.limit
+        error_on_commit = commit_format.check_message(
+            commit, commit_message, args.limit, not args.no_spelling
         )
-        if commit_format.single_line_subject():
-            error_on_commit |= commit_format.blank_line_check(commit, commit_message)
-        if commit_format.commit_template is not None:
-            error_on_commit |= commit_format.template_check(commit, commit_message)
-
         if not error_on_commit:
             commit_format.info(paint(GREEN, f"Commit {commit} OK"))
             pass_count += 1
@@ -883,7 +934,13 @@ def main():
         f"{pass_count}/{len(commit_list)} commits passed, {len(commit_list) - pass_count} failed"
     )
 
-    # Warnings for deprecated options:
+    warn_deprecated(commit_format)
+
+    sys.exit(ExitCode.VIOLATIONS if error_found else ExitCode.OK)
+
+
+def warn_deprecated(commit_format: CommitFormat):
+    """Warn about deprecated template options."""
     if (
         commit_format.commit_template
         and "allow_empty" in commit_format.commit_template.get("body", {})
@@ -891,8 +948,6 @@ def main():
         commit_format.warning(
             "Template option 'Body::allow_empty' is deprecated. Use 'Body::required' instead"
         )
-
-    sys.exit(ExitCode.VIOLATIONS if error_found else ExitCode.OK)
 
 
 if __name__ == "__main__":

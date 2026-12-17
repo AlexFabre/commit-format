@@ -215,6 +215,22 @@ Usage:
 commit-format -b origin/main
 ```
 
+### `-f`, `--file` Check a single message (commit-msg hook)
+
+Option `--file` checks one commit message read from a file, or from stdin with
+`--file -`, instead of the commits of a branch. The message is cleaned up the
+way git does before recording a commit: comment lines (`core.commentChar`) and
+everything below the scissors line of `git commit -v` are ignored.
+
+Use it in a `commit-msg` hook to reject a bad message before the commit is
+created:
+
+```sh
+#!/bin/sh
+# .git/hooks/commit-msg (make it executable)
+exec commit-format --file "$1"
+```
+
 ### `--no-merges` Skip merge commits
 
 Merge commits are checked by default. A merge such as
