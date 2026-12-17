@@ -1,6 +1,7 @@
 # pylint: disable=C0114
 # pylint: disable=C0115
 # pylint: disable=C0116
+# pylint: disable=R0903
 
 from commit_format.commit_format import ExitCode
 
@@ -100,3 +101,13 @@ class TestBaseBranch:
         result = git_repo.run("-ns", "-b", "origin/main")
         assert result.returncode == ExitCode.ERROR
         assert "shallow clone" in result.stdout
+
+
+class TestInvalidConfig:
+    def test_invalid_toml_exits_without_traceback(self, git_repo):
+        git_repo.write(".commit-format.toml", '[header]\npattern = "^fix\\d: "\n')
+        git_repo.commit(GOOD)
+        result = git_repo.run("-ns")
+        assert result.returncode == ExitCode.ERROR
+        assert "Traceback" not in result.stderr
+        assert "not valid TOML" in result.stdout
