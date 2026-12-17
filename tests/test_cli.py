@@ -423,3 +423,24 @@ class TestOutputFormats:
             f"{sha}:3: spelling-mistakes: teh ==> the",
             f"{sha}:4: spelling-mistakes: dependancies ==> dependencies",
         ]
+
+
+class TestHead:
+    def test_head_limits_the_range(self, git_repo):
+        first = git_repo.commit(GOOD)
+        git_repo.commit(TOO_LONG)
+        result = git_repo.run("-ns", "-b", "main", "--head", first)
+        assert result.returncode == ExitCode.OK
+        assert "1/1 commits passed" in result.stdout
+
+    def test_head_with_base_sha(self, git_repo):
+        base = git_repo.commit(TOO_LONG)
+        head = git_repo.commit(GOOD)
+        result = git_repo.run("-ns", "-b", base, "--head", head)
+        assert result.returncode == ExitCode.OK
+        assert "1/1 commits passed" in result.stdout
+
+    def test_unknown_head(self, git_repo):
+        result = git_repo.run("-ns", "--head", "nope")
+        assert result.returncode == ExitCode.ERROR
+        assert "Head 'nope' not found." in result.stdout

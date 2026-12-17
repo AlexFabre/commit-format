@@ -4,27 +4,17 @@ on:
   push:
     branches-ignore:
       - main
+  pull_request:
 
 jobs:
-  build:
+  lint:
     runs-on: ubuntu-latest
-    strategy:
-      matrix:
-        python-version: ["3.11", "3.12", "3.13"]
     steps:
-    - uses: actions/checkout@v7
-      with:
-        # Full history, so every commit of the branch is checked against
-        # origin/main, which commit-format detects as the base branch.
-        fetch-depth: 0
-    - name: Set up Python ${{ matrix.python-version }}
-      uses: actions/setup-python@v7
-      with:
-        python-version: ${{ matrix.python-version }}
-    - name: Install dependencies
-      run: |
-        python -m pip install --upgrade pip
-        pip install -r requirements.txt
-    - name: commit-format
-      run: |
-        python commit_format/commit_format.py -t .commit-format.toml -v
+      - uses: actions/checkout@v7
+        with:
+          # Full history, so every commit of the range can be checked.
+          fetch-depth: 0
+      # Run this repository's own action, from the checked-out code.
+      - uses: ./
+        with:
+          args: -t .commit-format.toml
