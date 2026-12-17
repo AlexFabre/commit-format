@@ -274,6 +274,53 @@ pre-commit install --hook-type commit-msg --hook-type pre-push
 
 Options go in `args`, for example `args: [--no-spelling]`.
 
+### GitHub Action
+
+The repository is also a GitHub Action. In a pull request, it checks the
+commits of the pull request; on a push, the pushed commits. Findings are shown
+as annotations.
+
+```yaml
+on: [pull_request]
+
+jobs:
+  commit-format:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0  # every commit of the range must be available
+      - uses: AlexFabre/commit-format@v0.4.0  # a release tag, v0.4.0 or later
+        with:
+          args: --no-merges  # optional, more commit-format options
+```
+
+Inputs, all optional: `base` and `head` (the range to check), `args` (more
+options), `format` (default `github`) and `python-version` (default `3.13`).
+
+### GitLab CI
+
+```yaml
+commit-format:
+  image: python:3.13
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+  variables:
+    GIT_DEPTH: 0
+  script:
+    - pip install commit-format
+    - >-
+      commit-format --format compact
+      --base "$CI_MERGE_REQUEST_DIFF_BASE_SHA"
+      --head "${CI_MERGE_REQUEST_SOURCE_BRANCH_SHA:-$CI_COMMIT_SHA}"
+```
+
+### `--head` Last commit to check
+
+By default the commits from the base branch to the current branch are checked.
+Option `--head` sets another last commit: `commit-format -b A --head B` checks
+the commits of `A..B`.
+
 ### `--no-merges` Skip merge commits
 
 Merge commits are checked by default. A merge such as

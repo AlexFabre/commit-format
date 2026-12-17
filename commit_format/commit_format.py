@@ -268,6 +268,12 @@ class CommitFormat:
             self.error("Not inside an active git repository")
             sys.exit(ExitCode.ERROR)
 
+    def verify_ref(self, ref: str, kind: str):
+        """Exit with ERROR when the ref does not resolve to a commit."""
+        if not ref_exists(ref):
+            self.error(f"{kind} '{ref}' not found.")
+            sys.exit(ExitCode.ERROR)
+
     def verify_base(self, base_branch: str):
         """Exit with ERROR when the base branch does not resolve to a commit."""
         if ref_exists(base_branch):
@@ -1139,6 +1145,13 @@ def main():
         help=f"name of the base branch. Default '{default_base}'",
     )
     parser.add_argument(
+        "--head",
+        type=str,
+        default=None,
+        help="last commit to check, instead of the current branch. "
+        "Checks the commits of BASE..HEAD",
+    )
+    parser.add_argument(
         "-a",
         "--all",
         action="store_true",
@@ -1214,6 +1227,9 @@ def main():
     error_found = 0
     commit_format.ensure_repository()
     current_branch = commit_format.get_current_branch()
+    if args.head:
+        commit_format.verify_ref(args.head, "Head")
+        current_branch = args.head
 
     if args.all is True:
         commit_list = commit_format.list_all_commits(args.no_merges)

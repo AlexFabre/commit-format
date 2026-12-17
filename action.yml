@@ -1,0 +1,102 @@
+name: commit-format
+description: Check the format of commit messages (subject, body, trailers, spelling).
+branding:
+  icon: check-circle
+  color: green
+
+inputs:
+  base:
+    description: >-
+      Base of the range to check. Default: the pull request base, the commit
+      before a push, or commit-format's own detection (origin/main).
+    required: false
+    default: ""
+  head:
+    description: >-
+      Last commit to check. Default: the pull request head, the pushed commit,
+      or HEAD.
+    required: false
+    default: ""
+  args:
+    description: >-
+      More commit-format options, separated by spaces, for example
+      "--no-merges -l 80".
+    required: false
+    default: ""
+  format:
+    description: Output format. 'github' shows findings as annotations.
+    required: false
+    default: github
+  python-version:
+    description: Python version used to run commit-format (3.11 or later).
+    required: false
+    default: "3.13"
+
+runs:
+  using: composite
+  steps:
+    - name: Set up Python
+      id: python
+      uses: actions/setup-python@v7
+      with:
+        python-version: ${{ inputs.python-version }}
+        # Keep the job's own Python setup unchanged.
+        update-environment: false
+
+    - name: Install commit-format
+      shell: bash
+      env:
+        PYTHON: ${{ steps.python.outputs.python-path }}
+      run: |
+        set -euo pipefail
+        venv="$RUNNER_TEMP/commit-format-venv"
+        "$PYTHON" -m venv "$venv"
+        if [ -d "$venv/bin" ]; then bin="$venv/bin"; else bin="$venv/Scripts"; fi
+        # Install the code of the action's own ref, with codespell.
+        "$bin/python" -m pip install --quiet --disable-pip-version-check "$GITHUB_ACTION_PATH"
+        echo "COMMIT_FORMAT_BIN=$bin" >> "$GITHUB_ENV"
+
+    - name: Check commit messages
+      shell: bash
+      # Values come from the environment, never from the script text, so that
+      # branch names or inputs cannot inject shell code.
+      env:
+        INPUT_BASE: ${{ inputs.base }}
+        INPUT_HEAD: ${{ inputs.head }}
+        INPUT_ARGS: ${{ inputs.args }}
+        INPUT_FORMAT: ${{ inputs.format }}
+        EVENT_NAME: ${{ github.event_name }}
+        PR_BASE: ${{ github.event.pull_request.base.sha }}
+        PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        PUSH_BEFORE: ${{ github.event.before }}
+        PUSH_AFTER: ${{ github.event.after }}
+      run: |
+        set -euo pipefail
+        base="$INPUT_BASE"
+        head="$INPUT_HEAD"
+        if [ -z "$base" ] && [ -n "$PR_BASE" ]; then
+          # Pull request: check its own commits, not the merge commit that
+          # actions/checkout creates.
+          base="$PR_BASE"
+          head="${head:-$PR_HEAD}"
+        elif [ -z "$base" ] && [ "$EVENT_NAME" = "push" ] \
+            && [ -n "$PUSH_BEFORE" ] && [ "$PUSH_BEFORE" != "0000000000000000000000000000000000000000" ] \
+            && git cat-file -e "$PUSH_BEFORE^{commit}" 2>/dev/null; then
+          # Push: check the pushed commits. New branches and force pushes
+          # fall back to commit-format's base detection.
+          base="$PUSH_BEFORE"
+          head="${head:-$PUSH_AFTER}"
+        fi
+
+        options=(--format "$INPUT_FORMAT")
+        if [ -n "$base" ]; then options+=(--base "$base"); fi
+        if [ -n "$head" ]; then options+=(--head "$head"); fi
+        # INPUT_ARGS is split on spaces on purpose.
+        # shellcheck disable=SC2206
+        options+=($INPUT_ARGS)
+
+        if [ "$(git rev-parse --is-shallow-repository)" = "true" ]; then
+          echo "::warning title=commit-format::Shallow clone: use 'fetch-depth: 0' with actions/checkout so that every commit can be checked."
+        fi
+
+        PATH="$COMMIT_FORMAT_BIN:$PATH" commit-format "${options[@]}"
