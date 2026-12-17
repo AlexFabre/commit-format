@@ -76,7 +76,7 @@ class TestCommitFormatInit:
 class TestSplitMessage:
     def test_header_only(self):
         cf = CommitFormat()
-        header, body, footer, lines = cf.split_message("fix: simple fix", False)
+        header, body, footer, lines = cf.split_message("fix: simple fix")
         assert header == "fix: simple fix"
         assert body == []
         assert footer == ""
@@ -85,7 +85,7 @@ class TestSplitMessage:
     def test_header_and_body(self):
         cf = CommitFormat()
         message = "fix: bug fix\n\nThis fixes the bug in the parser."
-        header, body, footer, lines = cf.split_message(message, False)
+        header, body, footer, lines = cf.split_message(message)
         assert header == "fix: bug fix"
         assert body == ["", "This fixes the bug in the parser."]
         assert footer == ""
@@ -96,7 +96,7 @@ class TestSplitMessage:
         message = (
             "feat: new feature\n\nAdded new functionality.\n\nSigned-off-by: Author"
         )
-        header, body, footer, lines = cf.split_message(message, True)
+        header, body, footer, lines = cf.split_message(message)
         assert header == "feat: new feature"
         assert body == ["", "Added new functionality.", ""]
         assert footer == "Signed-off-by: Author"
@@ -105,7 +105,7 @@ class TestSplitMessage:
     def test_footer_with_trailing_empty_lines(self):
         cf = CommitFormat()
         message = "fix: bug\n\nBody text.\n\nSigned-off-by: Author\n\n"
-        header, body, footer, lines = cf.split_message(message, True)
+        header, body, footer, lines = cf.split_message(message)
         assert header == "fix: bug"
         assert body == ["", "Body text.", ""]
         assert footer == "Signed-off-by: Author"
@@ -114,7 +114,7 @@ class TestSplitMessage:
     def test_second_line_is_body(self):
         cf = CommitFormat()
         message = "fix: bug\nline 2\n\nBody text.\nSigned-off-by: Author\n\n"
-        header, body, footer, lines = cf.split_message(message, True)
+        header, body, footer, lines = cf.split_message(message)
         assert header == "fix: bug"
         assert body == ["line 2", "", "Body text."]
         assert footer == "Signed-off-by: Author"
@@ -123,7 +123,7 @@ class TestSplitMessage:
     def test_multi_line_header_legacy(self):
         cf = CommitFormat()
         message = "fix: bug\nheader line 2\n\nBody text.\nSigned-off-by: Author\n\n"
-        header, body, footer, lines = cf.split_message(message, True, single_line=False)
+        header, body, footer, lines = cf.split_message(message, single_line=False)
         assert header == "fix: bug header line 2"
         assert body == ["", "Body text."]
         assert footer == "Signed-off-by: Author"
@@ -131,7 +131,7 @@ class TestSplitMessage:
 
     def test_empty_message(self):
         cf = CommitFormat()
-        header, body, footer, lines = cf.split_message("", False)
+        header, body, footer, lines = cf.split_message("")
         assert header == ""
         assert body == []
         assert footer == ""
@@ -220,9 +220,10 @@ pattern = "^(Signed-off-by: |Refs: ).+$"
         assert errors & Error.BODY_MISSING
 
     def test_missing_footer(self, cf_with_template):
+        # Without a trailer block, the last body line is not taken as the footer.
         message = "fix: bug\n\nBody content here."
         errors = cf_with_template.template_check("abc123", message)
-        assert errors & Error.FOOTER_PATTERN_MISMATCH
+        assert errors == Error.FOOTER_MISSING
 
     def test_invalid_footer_pattern(self, cf_with_template):
         message = "fix: bug\n\nBody content.\n\nInvalid-footer: Author"
@@ -448,3 +449,112 @@ class TestBlankLineCheck:
         template_file.write_text("[header]\nsingle_line = false\n")
         cf.load_template(str(template_file))
         assert cf.single_line_subject() is False
+
+
+class TestTrailers:
+    @pytest.fixture
+    def cf_with_trailer_rules(self, tmp_path):
+        cf = CommitFormat()
+        template_file = tmp_path / ".commit-format"
+        template_file.write_text("""[body]
+required = true
+
+[footer]
+required = ["Signed-off-by"]
+last = "Signed-off-by"
+forbidden = ["Co-Authored-By"]
+
+[footer.patterns]
+"Signed-off-by" = '''^[^<>]+ <[^@\\s<>]+@[^@\\s<>]+>$'''
+"Assisted-by" = '''^[A-Za-z0-9_.-]+:[A-Za-z0-9_.-]+( \\S+)*$'''
+""")
+        cf.load_template(str(template_file))
+        return cf
+
+    def test_parse_trailers(self):
+        message = (
+            "fix: a\n\nBody.\n\nAssisted-by: Claude:claude-opus-5-5\n"
+            "Signed-off-by: A <a@b.c>"
+        )
+        assert CommitFormat().parse_trailers(message) == [
+            ("Assisted-by", "Claude:claude-opus-5-5"),
+            ("Signed-off-by", "A <a@b.c>"),
+        ]
+
+    def test_no_trailers_in_prose(self):
+        assert not CommitFormat().parse_trailers("fix: a\n\nJust a sentence.")
+
+    def test_subject_is_never_a_trailer(self):
+        assert not CommitFormat().parse_trailers("Signed-off-by: A <a@b.c>")
+
+    def test_valid_message(self, cf_with_trailer_rules):
+        message = (
+            "fix: a\n\nBody.\n\nAssisted-by: Claude:claude-opus-5-5\n"
+            "Signed-off-by: A <a@b.c>"
+        )
+        assert cf_with_trailer_rules.template_check("abc", message) == 0
+
+    def test_missing_sign_off(self, cf_with_trailer_rules, capsys):
+        message = "fix: a\n\nBody text."
+        errors = cf_with_trailer_rules.template_check("abc", message)
+        assert errors == Error.TRAILER_MISSING
+        assert "missing trailer Signed-off-by" in capsys.readouterr().out
+
+    def test_forbidden_trailer(self, cf_with_trailer_rules, capsys):
+        message = (
+            "fix: a\n\nBody.\n\nCo-authored-by: Bot <bot@b.c>\nSigned-off-by: A <a@b.c>"
+        )
+        errors = cf_with_trailer_rules.template_check("abc", message)
+        assert errors == Error.TRAILER_FORBIDDEN
+        assert "forbidden trailer Co-Authored-By" in capsys.readouterr().out
+
+    def test_malformed_trailer_value(self, cf_with_trailer_rules):
+        message = "fix: a\n\nBody.\n\nAssisted-by: Claude\nSigned-off-by: A <a@b.c>"
+        errors = cf_with_trailer_rules.template_check("abc", message)
+        assert errors == Error.TRAILER_PATTERN_MISMATCH
+
+    def test_sign_off_not_last(self, cf_with_trailer_rules):
+        message = (
+            "fix: a\n\nBody.\n\nSigned-off-by: A <a@b.c>\n"
+            "Assisted-by: Claude:claude-opus-5-5"
+        )
+        errors = cf_with_trailer_rules.template_check("abc", message)
+        assert errors == Error.TRAILER_NOT_LAST
+
+    def test_subject_and_trailers_only_has_no_body(self, cf_with_trailer_rules):
+        message = "fix: a\n\nSigned-off-by: A <a@b.c>"
+        errors = cf_with_trailer_rules.template_check("abc", message)
+        assert errors == Error.BODY_MISSING
+
+    def test_trailers_are_not_body_without_footer_rules(self, tmp_path):
+        cf = CommitFormat()
+        template_file = tmp_path / ".commit-format"
+        template_file.write_text("[body]\nrequired = true\n")
+        cf.load_template(str(template_file))
+        message = "fix: a\n\nSigned-off-by: A <a@b.c>"
+        assert cf.template_check("abc", message) == Error.BODY_MISSING
+
+    def test_non_trailer_lines_of_the_block_stay_in_body(self):
+        message = "fix: a\n\nBody text.\nSigned-off-by: A <a@b.c>"
+        header, body, footer, _ = CommitFormat().split_message(message)
+        assert header == "fix: a"
+        assert body == ["", "Body text."]
+        assert footer == "Signed-off-by: A <a@b.c>"
+
+    def test_validate_trailer_keys(self):
+        template = {
+            "footer": {
+                "required": ["Signed-off-by", 3],
+                "last": "Signed-off-by",
+                "patterns": {"Signed-off-by": "(", "Assisted-by": 1},
+            }
+        }
+        problems = validate_template(template)
+        assert problems == [
+            "'footer.required' must be a list of strings, got ['Signed-off-by', 3]",
+            (
+                "'footer.patterns.Signed-off-by' is not a valid regex: "
+                "missing ), unterminated subpattern at position 0"
+            ),
+            "'footer.patterns.Assisted-by' must be a str, got 1",
+        ]
