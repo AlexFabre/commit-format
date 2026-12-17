@@ -4,6 +4,8 @@
 # pylint: disable=R0903
 
 import shutil
+import subprocess
+import sys
 
 import pytest
 
@@ -187,3 +189,86 @@ class TestColorOutput:
         assert result.returncode == ExitCode.VIOLATIONS
         assert "dependancies ==> dependencies" in result.stdout
         assert "\x1b[" not in result.stdout
+
+
+EDITOR_COMMENTS = (
+    "# Please enter the commit message for your changes. Lines starting\n"
+    "# with '#' will be ignored, and an empty message aborts the commit.\n"
+    "#\n"
+    "# On branch feature\n"
+)
+SCISSORS = "# ------------------------ >8 ------------------------\n"
+
+
+class TestFileMode:
+    def test_good_message(self, git_repo):
+        git_repo.write("MSG", GOOD + "\n")
+        result = git_repo.run("-ns", "--file", "MSG")
+        assert result.returncode == ExitCode.OK
+        assert "Commit MSG OK" in result.stdout
+
+    def test_bad_message(self, git_repo):
+        git_repo.write("MSG", TOO_LONG + "\n")
+        result = git_repo.run("-ns", "--file", "MSG")
+        assert result.returncode == ExitCode.VIOLATIONS
+        assert "Commit MSG: exceeds 72 chars limit" in result.stdout
+
+    def test_comment_lines_are_ignored(self, git_repo):
+        long_comment = "# " + "x" * 100 + "\n"
+        git_repo.write("MSG", GOOD + "\n\n" + EDITOR_COMMENTS + long_comment)
+        result = git_repo.run("-ns", "--file", "MSG")
+        assert result.returncode == ExitCode.OK
+
+    def test_text_below_scissors_is_ignored(self, git_repo):
+        diff = "diff --git a/x b/x\n+" + "y" * 100 + "\n"
+        git_repo.write("MSG", GOOD + "\n\n" + EDITOR_COMMENTS + SCISSORS + diff)
+        result = git_repo.run("-ns", "--file", "MSG")
+        assert result.returncode == ExitCode.OK
+
+    def test_custom_comment_char(self, git_repo):
+        git_repo.git("config", "core.commentChar", ";")
+        git_repo.write("MSG", GOOD + "\n\n; " + "x" * 100 + "\n")
+        result = git_repo.run("-ns", "--file", "MSG")
+        assert result.returncode == ExitCode.OK
+
+    def test_stdin(self, git_repo):
+        result = git_repo.run("-ns", "--file", "-", input_text=TOO_LONG + "\n")
+        assert result.returncode == ExitCode.VIOLATIONS
+        assert "Commit message: exceeds 72 chars limit" in result.stdout
+
+    def test_missing_file(self, git_repo):
+        result = git_repo.run("-ns", "--file", "does-not-exist")
+        assert result.returncode == ExitCode.ERROR
+        assert "Cannot read commit message" in result.stdout
+
+    def test_outside_git_repository(self, tmp_path_factory, git_repo):
+        outside = tmp_path_factory.mktemp("outside")
+        (outside / "MSG").write_text(GOOD + "\n")
+        git_repo.path = outside
+        git_repo.env["GIT_CEILING_DIRECTORIES"] = str(outside.parent)
+        result = git_repo.run("-ns", "--file", "MSG")
+        assert result.returncode == ExitCode.OK
+
+    def test_commit_msg_hook(self, git_repo):
+        hook = git_repo.path / ".git" / "hooks" / "commit-msg"
+        hook.write_text(
+            "#!/bin/sh\n"
+            f'exec "{sys.executable}" -m commit_format.commit_format -ns --file "$1"\n'
+        )
+        hook.chmod(0o755)
+
+        def commit(message):
+            return subprocess.run(
+                ["git", "commit", "-q", "--allow-empty", "-m", message],
+                cwd=git_repo.path,
+                env=git_repo.env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+
+        rejected = commit("fix: a\nbody without blank line")
+        assert rejected.returncode != 0
+        # git shows the output of hooks on stderr.
+        assert "missing blank line after the subject" in rejected.stderr
+        assert commit(GOOD).returncode == 0

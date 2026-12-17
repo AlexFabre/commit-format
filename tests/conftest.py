@@ -49,10 +49,11 @@ class GitRepo:
         path.write_text(content)
         return path
 
-    def run(self, *args: str) -> subprocess.CompletedProcess:
+    def run(self, *args: str, input_text=None) -> subprocess.CompletedProcess:
         """Run commit-format in the repository."""
         return subprocess.run(
             [sys.executable, "-m", "commit_format.commit_format", *args],
+            input=input_text,
             cwd=self.path,
             env=self.env,
             capture_output=True,
