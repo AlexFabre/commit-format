@@ -15,12 +15,12 @@ jobs:
       - name: Run Ruff lint
         uses: astral-sh/ruff-action@v3
         with:
-          version: "latest"
+          version: "0.17.7"
           args: "check --output-format=github"
 
       - name: Run Ruff Format
         uses: astral-sh/ruff-action@v3
         with:
-          version: "latest"
+          version: "0.17.7"
           args: "format --check --respect-gitignore"
       
