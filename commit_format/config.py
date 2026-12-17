@@ -99,7 +99,10 @@ EXEMPTIONS = {
     "revert": "commits created by git revert",
 }
 
-TOP_LEVEL = {"version", "rules", "exempt"}
+# [general]: settings that are not rules. Option name -> type.
+GENERAL = {"base": str}
+
+TOP_LEVEL = {"version", "general", "rules", "exempt"}
 
 
 @dataclass
@@ -110,6 +113,7 @@ class Config:
     exempt: dict  # exemption -> bool
     join_subject: bool = False  # legacy: subject = lines up to the first blank line
     legacy: bool = False
+    base: str | None = None  # base branch; None: detect it
 
     def severity(self, rule: str) -> str:
         """The severity of a rule: error, warning or off."""
@@ -139,7 +143,7 @@ def normalize(raw: dict) -> Config:
         rules[rule_id]["severity"] = options.get("severity", "error")
     exempt = {name: False for name in EXEMPTIONS}
     exempt.update(raw.get("exempt", {}))
-    return Config(rules, exempt)
+    return Config(rules, exempt, base=raw.get("general", {}).get("base"))
 
 
 def legacy_to_v1(raw: dict) -> tuple:
@@ -187,25 +191,45 @@ def validate(raw: dict, base_dir: str = ".") -> list:
             f"unsupported config version {raw.get('version')!r}:"
             f" this commit-format reads version {FORMAT_VERSION}"
         )
-
-    rules = raw.get("rules", {})
-    if not isinstance(rules, dict):
-        problems.append("'rules' must be a section: [rules.<name>]")
-        rules = {}
+    problems += validate_general(
+        section(raw, "general", "[general]", problems), base_dir
+    )
+    rules = section(raw, "rules", "[rules.<name>]", problems)
     for rule_id, options in rules.items():
         name = f"rules.{rule_id}"
         if rule_id not in RULES:
             problems.append(unknown("rule", f"'{rule_id}'", rule_id, RULES))
-            continue
-        if not isinstance(options, dict):
+        elif not isinstance(options, dict):
             problems.append(f"'{name}' must be a section: [{name}]")
-            continue
-        problems += validate_rule(name, RULES[rule_id], options, base_dir)
+        else:
+            problems += validate_rule(name, RULES[rule_id], options, base_dir)
+    problems += validate_exempt(section(raw, "exempt", "[exempt]", problems))
+    return problems
 
-    exempt = raw.get("exempt", {})
-    if not isinstance(exempt, dict):
-        problems.append("'exempt' must be a section: [exempt]")
-        exempt = {}
+
+def section(raw: dict, key: str, shown: str, problems: list) -> dict:
+    """Return a top-level section, or {} after recording a problem if it is not one."""
+    value = raw.get(key, {})
+    if isinstance(value, dict):
+        return value
+    problems.append(f"'{key}' must be a section: {shown}")
+    return {}
+
+
+def validate_general(general: dict, base_dir: str) -> list:
+    """Return the problems of the [general] section."""
+    problems = []
+    for key, value in general.items():
+        if key not in GENERAL:
+            problems.append(unknown("key", f"'general.{key}'", key, GENERAL))
+        else:
+            problems += check_option(f"general.{key}", GENERAL[key], value, base_dir)
+    return problems
+
+
+def validate_exempt(exempt: dict) -> list:
+    """Return the problems of the [exempt] section."""
+    problems = []
     for key, value in exempt.items():
         if key not in EXEMPTIONS:
             problems.append(unknown("key", f"'exempt.{key}'", key, EXEMPTIONS))

@@ -1233,8 +1233,9 @@ def main():
         "-b",
         "--base",
         type=str,
-        default=default_base,
-        help=f"name of the base branch. Default '{default_base}'",
+        default=None,
+        help="name of the base branch. Default: general.base in the config,"
+        f" or '{default_base}'",
     )
     parser.add_argument(
         "--head",
@@ -1311,7 +1312,9 @@ def main():
     if template_path:
         commit_format.load_template(template_path)
 
-    if not args.no_spelling and not shutil.which("codespell"):
+    base = args.base or commit_format.config.base or default_base
+
+    if commit_format.spelling_enabled() and not shutil.which("codespell"):
         commit_format.error(
             "codespell not found. Install it or use -ns to skip spelling checks"
         )
@@ -1339,9 +1342,7 @@ def main():
     if args.all is True:
         commit_list = commit_format.list_all_commits(no_merges)
     else:
-        commit_list = commit_format.list_unique_commits(
-            current_branch, args.base, no_merges
-        )
+        commit_list = commit_format.list_unique_commits(current_branch, base, no_merges)
 
     if commit_list is None:
         # Running on the base branch: nothing to check.
@@ -1350,7 +1351,7 @@ def main():
     if not commit_list:
         commit_format.info(
             f"{paint(YELLOW, 'Warn:')} branch {paint(GREEN, current_branch)} "
-            f"has no diff commit with base branch {paint(GREEN, args.base)}"
+            f"has no diff commit with base branch {paint(GREEN, base)}"
         )
         finish(commit_format, ExitCode.OK)
 

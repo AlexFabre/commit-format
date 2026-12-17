@@ -166,3 +166,16 @@ class TestExempt:
 
     def test_not_exempt_by_default(self):
         assert not is_exempt(default_config(), "fixup! fix: a")
+
+
+class TestGeneral:
+    def test_base(self):
+        assert normalize({"version": 1, "general": {"base": "dev"}}).base == "dev"
+        assert default_config().base is None
+
+    def test_invalid_general(self):
+        problems = validate({"version": 1, "general": {"base": 1, "bsae": "x"}})
+        assert problems == [
+            "'general.base' must be a str, got 1",
+            "unknown key 'general.bsae', did you mean 'base'?",
+        ]

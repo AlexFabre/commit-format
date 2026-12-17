@@ -137,9 +137,11 @@ severity = "warning"
 fixup = true
 ```
 
-The file has three top-level keys:
+The file has these top-level keys:
 
 - `version`: the format version, `1`. It is required.
+- `[general]`: settings that are not rules. `base` is the base branch (see
+  `-b`). The command line has priority over it.
 - `[rules.<name>]`: one section per rule to enable or configure. A section
   enables its rule, with the `error` severity unless it says otherwise.
 - `[exempt]`: kinds of commits that are not checked at all.
@@ -283,7 +285,15 @@ You can set the base branch name according to your project.
 As described in `option -a` section the base branch name is required to let the
 script restrict its analysis on the commits of a branch.
 
-By default, the base branch is the remote's default branch, as
+The base branch can also be set in the config file, so that every caller
+(CI, Makefile, hooks) uses the same one. `-b` has priority over it:
+
+```toml
+[general]
+base = "origin/develop"
+```
+
+Without either, the base branch is the remote's default branch, as
 `origin/<name>` (from `refs/remotes/origin/HEAD`). Without it, the first
 existing branch among `origin/main`, `origin/master`, `main` and `master` is
 used. On a local `main` branch, the default base `origin/main` means that the
