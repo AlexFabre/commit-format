@@ -323,3 +323,26 @@ class TestSpellingOptions:
         result = git_repo.run()
         assert result.returncode == ExitCode.ERROR
         assert "'spelling.dictionary': file not found: nope.txt" in result.stdout
+
+
+class TestManyCommits:
+    @pytest.mark.skipif(shutil.which("codespell") is None, reason="needs codespell")
+    def test_spelling_findings_go_to_the_right_commit(self, git_repo):
+        good = git_repo.commit("fix: one\n\nA correct body.")
+        bad = git_repo.commit("fix: two\n\nThe teh body.")
+        git_repo.commit("fix: three\n\nAnother correct body.")
+        result = git_repo.run()
+        assert f"Commit {bad} has spelling mistakes" in result.stdout
+        assert f"Commit {good} OK" in result.stdout
+        assert "2/3 commits passed" in result.stdout
+
+    def test_trailers_from_git_log(self, git_repo):
+        git_repo.write(
+            ".commit-format.toml",
+            "[footer]\nrequired = ['Signed-off-by']\nlast = 'Signed-off-by'\n",
+        )
+        ok = git_repo.commit("fix: a\n\nBody\n---\nmore\n\nSigned-off-by: A <a@b.c>")
+        unsigned = git_repo.commit("fix: b\n\nBody.")
+        result = git_repo.run("-ns")
+        assert f"Commit {ok} OK" in result.stdout
+        assert f"Commit {unsigned}: missing trailer Signed-off-by" in result.stdout

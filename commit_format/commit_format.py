@@ -156,8 +156,10 @@ def contains_url(string: str) -> bool:
 
 
 class CommitFormat:
-    def __init__(self, verbosity=False):
+    def __init__(self, verbosity=False, limit=72, spelling=True):
         self.verbosity = verbosity
+        self.limit = limit
+        self.spelling = spelling
         self.commit_template = None
         self.template_dir = "."
 
@@ -250,12 +252,7 @@ class CommitFormat:
     def list_unique_commits(self, current_branch, base_branch, no_merges=False) -> list:
         if current_branch != base_branch:
             self.verify_base(base_branch)
-            return self.git(
-                "log",
-                "--pretty=format:%h",
-                *(["--no-merges"] if no_merges else []),
-                f"{base_branch}..{current_branch}",
-            ).split()
+            return self.read_commits(f"{base_branch}..{current_branch}", no_merges)
 
         self.warning(
             f"Running on base branch {base_branch}. Use option -a to check base branch commits."
@@ -263,12 +260,30 @@ class CommitFormat:
         sys.exit(ExitCode.OK)
 
     def list_all_commits(self, no_merges=False) -> list:
-        return self.git(
-            "log", "--pretty=format:%h", *(["--no-merges"] if no_merges else [])
-        ).split()
+        return self.read_commits(None, no_merges)
 
-    def get_commit_message(self, commit_sha: str) -> str:
-        return self.git("show", "-s", "--format=%B", commit_sha).strip()
+    def read_commits(self, revision_range, no_merges=False) -> list:
+        """
+        Read the commits of a range with a single git call.
+
+        Return (short hash, message, trailers) tuples, newest first. Trailers
+        come from git's own parser, as (token, value) pairs.
+        """
+        output = self.git(
+            "log",
+            "-z",
+            "--format=%h%x00%B%x00%(trailers:unfold,only,separator=%x1f)",
+            *(["--no-merges"] if no_merges else []),
+            *([revision_range] if revision_range else []),
+        )
+        fields = output.split("\0")
+        commits = []
+        for index in range(0, len(fields) - 2, 3):
+            sha, message, trailers = fields[index : index + 3]
+            commits.append(
+                (sha.strip(), message.strip(), parse_trailer_lines(trailers, "\x1f"))
+            )
+        return commits
 
     def codespell_args(self) -> list:
         """Build codespell options from the [spelling] section of the template."""
@@ -294,18 +309,25 @@ class CommitFormat:
         return os.path.join(self.template_dir, path)
 
     def run_codespell(self, message: str) -> list:
-        """
-        Spell-check a message with codespell.
+        """Spell-check one message. Return (line number, word, fix) tuples."""
+        return self.run_codespell_many([message])[0]
 
-        Return the findings as (line number, word, fix) tuples. Exit with ERROR
-        when codespell itself fails.
+    def run_codespell_many(self, messages: list) -> list:
         """
+        Spell-check several messages with a single codespell run.
+
+        Each message is written to its own file in a temporary directory, and
+        codespell checks the directory. Return one list of (line number, word,
+        fix) tuples per message. Exit with ERROR when codespell itself fails.
+        """
+        findings = [[] for _ in messages]
         with tempfile.TemporaryDirectory() as directory:
-            path = os.path.join(directory, "COMMIT_MSG")
-            with open(path, "w", encoding="utf-8") as f:
-                f.write(message + "\n")
+            for index, message in enumerate(messages):
+                path = os.path.join(directory, f"COMMIT_MSG_{index}")
+                with open(path, "w", encoding="utf-8") as f:
+                    f.write(message + "\n")
             result = subprocess.run(
-                ["codespell", *self.codespell_args(), path],
+                ["codespell", *self.codespell_args(), directory],
                 capture_output=True,
                 text=True,
                 check=False,
@@ -315,13 +337,14 @@ class CommitFormat:
             output = (result.stderr or result.stdout).strip()
             self.error(f"codespell failed (exit code {result.returncode}): {output}")
             sys.exit(ExitCode.ERROR)
-        return [
-            (line, word, fix)
-            for _, line, word, fix in parse_codespell_output(result.stdout)
-        ]
+        for path, line, word, fix in parse_codespell_output(result.stdout):
+            index = int(os.path.basename(path).removeprefix("COMMIT_MSG_"))
+            findings[index].append((line, word, fix))
+        return findings
 
-    def spell_check(self, commit: str, commit_message: str) -> int:
-        findings = self.run_codespell(commit_message)
+    def spell_check(self, commit: str, commit_message: str, findings=None) -> int:
+        if findings is None:
+            findings = self.run_codespell(commit_message)
         if not findings:
             return 0
 
@@ -401,16 +424,23 @@ class CommitFormat:
 
         return err
 
-    def check_message(self, commit: str, message: str, limit: int, spelling: bool):
-        """Run every enabled check on one message. Return the Error flags found."""
+    def check_message(
+        self, commit: str, message: str, trailers=None, spelling_findings=None
+    ):
+        """
+        Run every enabled check on one message. Return the Error flags found.
+
+        Trailers and spelling findings computed in advance for many commits can
+        be passed in; otherwise they are computed for this message.
+        """
         errors = 0
-        if spelling:
-            errors |= self.spell_check(commit, message)
-        errors |= self.lines_length(commit, message, limit)
+        if self.spelling:
+            errors |= self.spell_check(commit, message, spelling_findings)
+        errors |= self.lines_length(commit, message, self.limit)
         if self.single_line_subject():
             errors |= self.blank_line_check(commit, message)
         if self.commit_template is not None:
-            errors |= self.template_check(commit, message)
+            errors |= self.template_check(commit, message, trailers)
         return errors
 
     def read_message_file(self, path: str) -> str:
@@ -543,11 +573,7 @@ class CommitFormat:
         output = self.git(
             "interpret-trailers", "--parse", "--no-divider", input_text=message + "\n"
         )
-        trailers = []
-        for line in output.splitlines():
-            token, _, value = line.partition(":")
-            trailers.append((token.strip(), value.strip()))
-        return trailers
+        return parse_trailer_lines(output, "\n")
 
     def split_message(self, message: str, single_line=True, trailers=None):
         """
@@ -622,14 +648,15 @@ class CommitFormat:
 
         return header, body, footer, lines
 
-    def template_check(self, commit: str, commit_message: str) -> int:
+    def template_check(self, commit: str, commit_message: str, trailers=None) -> int:
         if not self.commit_template:
             return 0
 
         errors = 0
         template = self.commit_template
 
-        trailers = self.parse_trailers(commit_message)
+        if trailers is None:
+            trailers = self.parse_trailers(commit_message)
         header, body, footer, *_ = self.split_message(
             commit_message, self.single_line_subject(), trailers
         )
@@ -722,6 +749,16 @@ class CommitFormat:
                 self.info(f"Expected pattern: {pattern}")
 
         return errors
+
+
+def parse_trailer_lines(text: str, separator: str) -> list:
+    """Split "Token: value" trailers separated by `separator` into pairs."""
+    trailers = []
+    for line in text.split(separator):
+        if line.strip():
+            token, _, value = line.partition(":")
+            trailers.append((token.strip(), value.strip()))
+    return trailers
 
 
 def as_list(value) -> list:
@@ -982,7 +1019,9 @@ def main():
     args = parser.parse_args()
     configure_colors(args.color)
 
-    commit_format = CommitFormat(verbosity=args.verbosity)
+    commit_format = CommitFormat(
+        verbosity=args.verbosity, limit=args.limit, spelling=not args.no_spelling
+    )
 
     template_path = args.template
     if not template_path:
@@ -1004,9 +1043,7 @@ def main():
     if args.file:
         label = "message" if args.file == "-" else os.path.basename(args.file)
         message = commit_format.read_message_file(args.file)
-        errors = commit_format.check_message(
-            label, message, args.limit, not args.no_spelling
-        )
+        errors = commit_format.check_message(label, message)
         if not errors:
             commit_format.info(paint(GREEN, f"Commit {label} OK"))
         warn_deprecated(commit_format)
@@ -1037,10 +1074,17 @@ def main():
 
     pass_count = 0
 
-    for commit in commit_list:
-        commit_message = commit_format.get_commit_message(commit)
+    spelling_findings = [None] * len(commit_list)
+    if not args.no_spelling:
+        spelling_findings = commit_format.run_codespell_many(
+            [message for _, message, _ in commit_list]
+        )
+
+    for (commit, commit_message, trailers), findings in zip(
+        commit_list, spelling_findings, strict=True
+    ):
         error_on_commit = commit_format.check_message(
-            commit, commit_message, args.limit, not args.no_spelling
+            commit, commit_message, trailers=trailers, spelling_findings=findings
         )
         if not error_on_commit:
             commit_format.info(paint(GREEN, f"Commit {commit} OK"))
